@@ -31,7 +31,7 @@ use pdk_test::services::httpmock::{HttpMock, HttpMockConfig};
 use pdk_test::{pdk_test, TestComposite};
 use serde_json::json;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const SKIP_PORT: u16 = 8185;
 const WRITE_PORT: u16 = 8186;
@@ -426,7 +426,7 @@ async fn gate_refusal_applies_on_error() -> anyhow::Result<()> {
     let setup = setup_test().await?;
     let refusal = json!({
         "answers": [
-            {"type": "refusal", "name": "time_sensitive"},
+            {"type": "refusal", "name": "time_sensitive", "probability": 0.0},
             {"type": "predicate", "name": "contains_personal_data", "probability": 0.0}
         ]
     })
@@ -477,7 +477,9 @@ async fn gate_stall_applies_on_error() -> anyhow::Result<()> {
         Some(STALL),
     )
     .await;
+    let t = Instant::now();
     let resp = post_chat(&setup.skip_url, model, prompt).await?;
+    assert!(t.elapsed() < STALL, "response must not wait for the stalled judge");
     assert_eq!(resp.status(), 200);
     assert_eq!(x_cache(&resp), "miss");
     m.upstream.assert_async().await;
@@ -499,7 +501,9 @@ async fn gate_stall_applies_on_error() -> anyhow::Result<()> {
         Some(STALL),
     )
     .await;
+    let t = Instant::now();
     let resp = post_chat(&setup.write_url, model, prompt).await?;
+    assert!(t.elapsed() < STALL, "response must not wait for the stalled judge");
     assert_eq!(resp.status(), 200);
     assert_eq!(x_cache(&resp), "miss");
     m.upstream.assert_async().await;
