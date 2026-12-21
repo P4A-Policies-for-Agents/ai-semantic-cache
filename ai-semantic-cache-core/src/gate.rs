@@ -134,8 +134,8 @@ pub fn truncate_chars(s: &str, max_chars: usize) -> &str {
     }
 }
 
-/// Build the Decisions request body. The response is truncated by the caller
-/// via `truncate_chars` before being passed in.
+/// Build the Decisions request body. `PdkOpenAIDecisionsGate::judge`
+/// truncates the response via `truncate_chars` before calling this.
 pub fn build_decisions_body(
     model: &str,
     prompt: &str,

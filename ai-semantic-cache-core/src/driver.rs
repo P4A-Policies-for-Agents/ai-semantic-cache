@@ -343,7 +343,7 @@ async fn response_filter(
 
     // Cache to platform KV (exact-cache) and the variant's vector store
     // (semantic), best-effort.
-    let allow_write = matches!(decision, RequestDecision::Forward { .. })
+    let mut allow_write = matches!(decision, RequestDecision::Forward { .. })
         && cfg.cache_response_status_codes.contains(&upstream_status);
 
     // The HttpClient is shared by the gate judge and the store factory.
@@ -352,7 +352,6 @@ async fn response_filter(
     // Cache gate: ask the judge whether this response may be cached. Runs
     // only on a Forward decision with an eligible status (never on hits,
     // bypasses, or skips), before BOTH the exact and the semantic write.
-    let mut allow_write = allow_write;
     if allow_write {
         if let Some(gate) = cfg.gate.as_ref() {
             let judge = PdkOpenAIDecisionsGate::new(
@@ -360,9 +359,15 @@ async fn response_filter(
                 gate.cfg.clone(),
                 http.clone(),
             );
-            let prompt = judge_prompt(&extractor, &request_body);
-            let response_text = String::from_utf8_lossy(&upstream_body);
-            let verdict = judge.judge(&prompt, &response_text).await;
+            let verdict = match judge_prompt(&extractor, &request_body) {
+                Some(prompt) => {
+                    let response_text = String::from_utf8_lossy(&upstream_body);
+                    judge.judge(&prompt, &response_text).await
+                }
+                // Never send the raw request body (tools, metadata, ids,
+                // system prompts) to the external judge.
+                None => Verdict::Error("prompt extraction failed".to_string()),
+            };
             allow_write = write_allowed(&verdict, gate.cfg.on_gate_error);
             if !allow_write {
                 log_gate_skip(cfg.policy_name, &verdict);
@@ -455,20 +460,22 @@ fn log_gate_skip(policy_name: &'static str, verdict: &Verdict) {
 }
 
 /// Readable prompt text for the judge, taken from the request body via the
-/// configured extractor. Falls back to the raw body text if extraction
-/// does not yield a prompt (the request was already accepted by the engine,
-/// so this is not expected in practice).
-fn judge_prompt(extractor: &PromptExtractor, request_body: &[u8]) -> String {
+/// configured extractor. Returns `None` if extraction does not yield a
+/// prompt (the request was already accepted by the engine, so this is not
+/// expected in practice); the caller then reports an error verdict rather
+/// than sending the raw body to the judge.
+fn judge_prompt(extractor: &PromptExtractor, request_body: &[u8]) -> Option<String> {
     if let Ok(v) = serde_json::from_slice::<serde_json::Value>(request_body) {
         if let ExtractOutcome::Ok(e) = extractor.extract(&v) {
-            return e
-                .prompt
-                .as_str()
-                .replace('\u{1E}', "\n")
-                .replace('\u{1F}', ": ");
+            return Some(
+                e.prompt
+                    .as_str()
+                    .replace('\u{1E}', "\n")
+                    .replace('\u{1F}', ": "),
+            );
         }
     }
-    String::from_utf8_lossy(request_body).into_owned()
+    None
 }
 
 // =====================================================================
@@ -746,12 +753,15 @@ mod tests {
     fn judge_prompt_is_readable_text_from_extractor() {
         let body = br#"{"model":"m","messages":[{"role":"user","content":"What is  Rust?"}]}"#;
         let p = judge_prompt(&PromptExtractor::Openai, body);
-        assert_eq!(p, "user: What is Rust?");
+        assert_eq!(p.as_deref(), Some("user: What is Rust?"));
     }
 
     #[test]
-    fn judge_prompt_falls_back_to_raw_body_when_unextractable() {
-        let body = b"not json";
-        assert_eq!(judge_prompt(&PromptExtractor::Openai, body), "not json");
+    fn judge_prompt_is_none_when_unextractable_so_raw_body_is_never_sent() {
+        // Not JSON.
+        assert_eq!(judge_prompt(&PromptExtractor::Openai, b"not json"), None);
+        // Valid JSON, but no extractable prompt (missing `model`).
+        let body = br#"{"messages":[{"role":"user","content":"SENTINEL-SECRET"}]}"#;
+        assert_eq!(judge_prompt(&PromptExtractor::Openai, body), None);
     }
 }
