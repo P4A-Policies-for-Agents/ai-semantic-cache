@@ -16,6 +16,7 @@ For the high-level design see [`../docs/architecture.md`](../docs/architecture.m
 | `replay` | Build the cached HTTP response, inject `X-Cache*` headers. |
 | `config` | Strongly-typed shared types (`Threshold`, `Ttl`, `FailureMode`, `DistanceMetric`). |
 | `error` | `EmbedError`, `StoreError`, `CacheError`. |
+| `gate` | Optional cache gate: asks an OpenAI Decisions-style judge whether a response may be cached (yes = do not cache per question). Question types, `default_questions()`, `validate`, `evaluate_answers`, and the `PdkOpenAIDecisionsGate` judge client. |
 
 ## Adding a new variant
 

@@ -12,6 +12,8 @@ See [docs/architecture.md](./docs/architecture.md) for design and [docs/competit
 | [`ai-semantic-cache-policy-openai-qdrant`](./ai-semantic-cache-policy-openai-qdrant/) | OpenAI-compatible | Qdrant (OSS or Cloud) | PDK shared KV | Qdrant OSS in Docker | shipped |
 | [`ai-semantic-cache-policy-openai-azure-ai-search`](./ai-semantic-cache-policy-openai-azure-ai-search/) | OpenAI-compatible | Azure AI Search | PDK shared KV | MockServer (no local emulator from Azure) | shipped |
 
+All three variants are at version **1.1.0** and include the optional **cache gate** (`cacheGate`): an LLM judge that decides whether a response may be written to the cache. It is off unless `cacheGate` is configured. See [docs/architecture.md](./docs/architecture.md) section 4.1 and each variant's `docs/how_to.md`.
+
 ## Prerequisites
 
 - **Docker Desktop** (mac/Windows). Integration tests for the

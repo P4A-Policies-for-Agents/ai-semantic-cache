@@ -8,8 +8,8 @@
 //
 // Two APIs share one Flex + one httpmock backend; they differ only in
 // `cacheGate.onGateError`:
-//   - port 8185: `skip_write`
-//   - port 8186: `write`
+//   - port 8387: `skip_write`
+//   - port 8388: `write`
 //
 // All cases exercise the MISS path (empty Qdrant search), so they do not
 // depend on the semantic-hit path. Every case uses a distinct model, and the
@@ -51,7 +51,9 @@ const STALL: Duration = Duration::from_millis(4000);
 const SETTLE: Duration = Duration::from_millis(2500);
 
 struct TestSetup {
-    // Held for the lifetime of the test process; reclaims the container on drop.
+    // Held to keep the Qdrant container handle alive. The struct lives in a
+    // process-wide static (`TEST_SETUP`) and is never dropped, so the
+    // container is not reclaimed by this handle during the run.
     _qdrant: qd::QdrantLocal,
     skip_url: String,
     write_url: String,
