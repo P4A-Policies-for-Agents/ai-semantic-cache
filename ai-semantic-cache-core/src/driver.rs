@@ -340,40 +340,43 @@ async fn response_filter(
 
     // Cache to platform KV (exact-cache) and the variant's vector store
     // (semantic), best-effort.
-    if let RequestDecision::Forward { .. } = &decision {
-        if cfg.cache_response_status_codes.iter().any(|&c| c == upstream_status) {
-            if let Some(kv) = exact_kv.as_ref() {
-                exact_store(
-                    kv,
-                    &cfg.namespace,
-                    &request_body,
-                    upstream_status,
-                    &upstream_headers,
-                    &upstream_body,
-                    usage,
-                    cfg.policy_name,
-                )
-                .await;
-            }
-        }
-    }
+    let allow_write = matches!(decision, RequestDecision::Forward { .. })
+        && cfg.cache_response_status_codes.contains(&upstream_status);
 
-    // Engine.on_response only needs the store, not the embedder.
+    // The HttpClient is shared by the store factory (and, later, the gate).
     let http = Rc::new(http_client);
-    let store = store_factory(http);
-    let engine = Engine {
-        config: (*engine_cfg).clone(),
-        // Embedder is unused on the response side; supply a placeholder
-        // that panics if anything ever reaches for it.
-        embedder: Rc::new(NoopEmbedder),
-        store,
-        extractor,
-    };
-    if let Err(e) = engine
-        .on_response(&decision, upstream_status, &upstream_headers, &upstream_body, usage)
-        .await
-    {
-        logger::warn!("[{}] semantic cache write failed: {}", cfg.policy_name, e);
+
+    if allow_write {
+        if let Some(kv) = exact_kv.as_ref() {
+            exact_store(
+                kv,
+                &cfg.namespace,
+                &request_body,
+                upstream_status,
+                &upstream_headers,
+                &upstream_body,
+                usage,
+                cfg.policy_name,
+            )
+            .await;
+        }
+
+        // Engine.on_response only needs the store, not the embedder.
+        let store = store_factory(http);
+        let engine = Engine {
+            config: (*engine_cfg).clone(),
+            // Embedder is unused on the response side; supply a placeholder
+            // that panics if anything ever reaches for it.
+            embedder: Rc::new(NoopEmbedder),
+            store,
+            extractor,
+        };
+        if let Err(e) = engine
+            .on_response(&decision, upstream_status, &upstream_headers, &upstream_body, usage)
+            .await
+        {
+            logger::warn!("[{}] semantic cache write failed: {}", cfg.policy_name, e);
+        }
     }
 }
 
