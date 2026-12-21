@@ -7,8 +7,11 @@
 //! Polarity: every question means "yes = do not cache". A question vetoes
 //! the write when its probability is at or above its threshold.
 
+use pdk::hl::{HttpClient, Service};
 use serde_json::{json, Value};
 use std::collections::HashSet;
+use std::rc::Rc;
+use std::time::Duration;
 
 /// Maximum number of questions the Decisions API accepts per request.
 pub const MAX_QUESTIONS: usize = 400;
@@ -188,9 +191,75 @@ pub fn evaluate_answers(
     Verdict::Cache
 }
 
+/// Append `/decisions` to the service base path (PDK's `.path()` replaces
+/// the Service URI path, so the prefix must be re-added).
+pub fn decisions_path(base_path: &str) -> String {
+    format!("{}/decisions", base_path.trim_end_matches('/'))
+}
+
+/// PDK HTTP judge for an OpenAI Decisions-style endpoint.
+pub struct PdkOpenAIDecisionsGate {
+    service: Service,
+    cfg: GateConfig,
+    http: Rc<HttpClient>,
+}
+
+impl PdkOpenAIDecisionsGate {
+    pub fn new(service: Service, cfg: GateConfig, http: Rc<HttpClient>) -> Self {
+        Self { service, cfg, http }
+    }
+
+    /// Ask the judge whether to cache. Any transport, status, or parse
+    /// failure yields `Verdict::Error` with a fixed message that never
+    /// includes the prompt, response, API key, or upstream body.
+    pub async fn judge(&self, prompt: &str, response_text: &str) -> Verdict {
+        let truncated = truncate_chars(response_text, self.cfg.max_response_chars);
+        let body = build_decisions_body(&self.cfg.model, prompt, truncated, &self.cfg.questions)
+            .to_string();
+
+        let auth_value = self.cfg.api_key.as_ref().map(|k| format!("Bearer {k}"));
+        let mut headers: Vec<(&str, &str)> = vec![("content-type", "application/json")];
+        if let Some(ref v) = auth_value {
+            headers.push(("authorization", v.as_str()));
+        }
+
+        let full_path = decisions_path(self.service.uri().path());
+        let resp = match self
+            .http
+            .request(&self.service)
+            .path(&full_path)
+            .headers(headers)
+            .body(body.as_bytes())
+            .timeout(Duration::from_millis(self.cfg.timeout_ms))
+            .post()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => return Verdict::Error("judge request failed or timed out".to_string()),
+        };
+
+        let status = resp.status_code() as u16;
+        if !(200..300).contains(&status) {
+            return Verdict::Error(format!("judge returned status {status}"));
+        }
+        match serde_json::from_slice::<Value>(resp.body()) {
+            Ok(v) => evaluate_answers(&v, &self.cfg.questions, self.cfg.on_gate_error),
+            Err(_) => Verdict::Error("judge response is not valid JSON".to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decisions_path_appends_to_base() {
+        assert_eq!(decisions_path("/v1"), "/v1/decisions");
+        assert_eq!(decisions_path("/v1/"), "/v1/decisions");
+        assert_eq!(decisions_path(""), "/decisions");
+        assert_eq!(decisions_path("/"), "/decisions");
+    }
 
     fn cfg(questions: Vec<GateQuestion>) -> GateConfig {
         GateConfig {
