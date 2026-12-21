@@ -320,6 +320,50 @@ mod tests {
     }
 
     #[test]
+    fn refusal_with_probability_still_errors() {
+        // Would Cache if the refusal pre-scan were absent.
+        let qs = vec![q("a", 0.5)];
+        let body = json!({"answers": [{"name": "a", "probability": 0.0, "refusal": "no"}]});
+        assert!(matches!(
+            evaluate_answers(&body, &qs, OnGateError::Write),
+            Verdict::Error(_)
+        ));
+        let body = json!({"answers": [{"name": "a", "type": "refusal", "probability": 0.0}]});
+        assert!(matches!(
+            evaluate_answers(&body, &qs, OnGateError::Write),
+            Verdict::Error(_)
+        ));
+    }
+
+    #[test]
+    fn refusal_takes_precedence_over_veto() {
+        // `a` would veto; the refusal on `b` must still win.
+        let qs = vec![q("a", 0.5), q("b", 0.5)];
+        let body = json!({"answers": [
+            {"name": "a", "type": "predicate", "probability": 0.9},
+            {"name": "b", "refusal": "no"}
+        ]});
+        assert!(matches!(
+            evaluate_answers(&body, &qs, OnGateError::SkipWrite),
+            Verdict::Error(_)
+        ));
+    }
+
+    #[test]
+    fn missing_or_non_numeric_probability_is_error() {
+        let qs = vec![q("a", 0.5)];
+        for body in [
+            json!({"answers": [{"name": "a", "type": "predicate"}]}),
+            json!({"answers": [{"name": "a", "type": "predicate", "probability": "x"}]}),
+        ] {
+            assert!(matches!(
+                evaluate_answers(&body, &qs, OnGateError::SkipWrite),
+                Verdict::Error(_)
+            ));
+        }
+    }
+
+    #[test]
     fn missing_answer_or_answers_is_error() {
         let qs = vec![q("a", 0.5), q("b", 0.5)];
         assert!(matches!(
