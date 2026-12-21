@@ -29,7 +29,7 @@ pub enum OnGateError {
     Write,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct GateConfig {
     pub base_url: String,
     pub api_key: Option<String>,
@@ -38,6 +38,21 @@ pub struct GateConfig {
     pub max_response_chars: usize,
     pub on_gate_error: OnGateError,
     pub questions: Vec<GateQuestion>,
+}
+
+// Manual `Debug` so the API key can never leak through `{:?}` formatting.
+impl std::fmt::Debug for GateConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GateConfig")
+            .field("base_url", &self.base_url)
+            .field("api_key", &self.api_key.as_ref().map(|_| "***"))
+            .field("model", &self.model)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("max_response_chars", &self.max_response_chars)
+            .field("on_gate_error", &self.on_gate_error)
+            .field("questions", &self.questions)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -456,5 +471,16 @@ mod tests {
             evaluate_answers(&answers(&[("a", 0.1), ("b", 0.2)]), &qs, OnGateError::SkipWrite),
             Verdict::Cache
         );
+    }
+
+    #[test]
+    fn debug_redacts_api_key() {
+        let mut c = cfg(vec![q("a", 0.5)]);
+        c.api_key = Some("sk-secret".into());
+        let out = format!("{c:?}");
+        assert!(!out.contains("sk-secret"), "{out}");
+        assert!(out.contains("api_key: Some(\"***\")"), "{out}");
+        c.api_key = None;
+        assert!(format!("{c:?}").contains("api_key: None"));
     }
 }

@@ -21,7 +21,8 @@
 use crate::config::{FailureMode, Threshold, Ttl};
 use crate::embed::Embedder;
 use crate::engine::{Engine, EngineConfig, RequestDecision};
-use crate::extract::PromptExtractor;
+use crate::extract::{ExtractOutcome, PromptExtractor};
+use crate::gate::{GateConfig, OnGateError, PdkOpenAIDecisionsGate, Verdict};
 use crate::replay::{
     build_replay, CacheEvent, ReplayResponse, X_CACHE, X_CACHE_KEY, X_CACHE_NAMESPACE,
     X_CACHE_SCORE,
@@ -84,6 +85,8 @@ pub struct DriverConfig {
     pub prompt_extractor: String,
     pub cache_response_status_codes: Vec<u16>,
     pub failure_mode: String,
+    /// Optional cache gate; `None` disables it (writes are unconditional).
+    pub gate: Option<GateSetup>,
 }
 
 impl DriverConfig {
@@ -343,8 +346,29 @@ async fn response_filter(
     let allow_write = matches!(decision, RequestDecision::Forward { .. })
         && cfg.cache_response_status_codes.contains(&upstream_status);
 
-    // The HttpClient is shared by the store factory (and, later, the gate).
+    // The HttpClient is shared by the gate judge and the store factory.
     let http = Rc::new(http_client);
+
+    // Cache gate: ask the judge whether this response may be cached. Runs
+    // only on a Forward decision with an eligible status (never on hits,
+    // bypasses, or skips), before BOTH the exact and the semantic write.
+    let mut allow_write = allow_write;
+    if allow_write {
+        if let Some(gate) = cfg.gate.as_ref() {
+            let judge = PdkOpenAIDecisionsGate::new(
+                gate.service.clone(),
+                gate.cfg.clone(),
+                http.clone(),
+            );
+            let prompt = judge_prompt(&extractor, &request_body);
+            let response_text = String::from_utf8_lossy(&upstream_body);
+            let verdict = judge.judge(&prompt, &response_text).await;
+            allow_write = write_allowed(&verdict, gate.cfg.on_gate_error);
+            if !allow_write {
+                log_gate_skip(cfg.policy_name, &verdict);
+            }
+        }
+    }
 
     if allow_write {
         if let Some(kv) = exact_kv.as_ref() {
@@ -378,6 +402,73 @@ async fn response_filter(
             logger::warn!("[{}] semantic cache write failed: {}", cfg.policy_name, e);
         }
     }
+}
+
+// =====================================================================
+// Cache gate
+// =====================================================================
+
+/// Gate configuration carried by [`DriverConfig`]: the judge `Service`
+/// (registered by the variant at init) plus the gate settings.
+#[derive(Clone, Debug)]
+pub struct GateSetup {
+    pub service: Service,
+    pub cfg: GateConfig,
+}
+
+/// Map a judge verdict to "may the response be written to the cache".
+fn write_allowed(verdict: &Verdict, on_error: OnGateError) -> bool {
+    match verdict {
+        Verdict::Cache => true,
+        Verdict::Veto { .. } => false,
+        Verdict::Error(_) => on_error == OnGateError::Write,
+    }
+}
+
+/// Build the single JSON log line for a skipped write. Never includes the
+/// prompt, the response, the API key, the cache key, or error text.
+fn log_gate_skip_line(policy_name: &str, verdict: &Verdict) -> String {
+    let mut obj = serde_json::Map::new();
+    obj.insert("policy".into(), serde_json::Value::String(policy_name.to_string()));
+    obj.insert("event".into(), serde_json::Value::String("gate-skip".to_string()));
+    match verdict {
+        Verdict::Veto { question, probability } => {
+            obj.insert("question".into(), serde_json::Value::String(question.clone()));
+            obj.insert(
+                "probability".into(),
+                serde_json::Number::from_f64(*probability as f64)
+                    .map(serde_json::Value::Number)
+                    .unwrap_or(serde_json::Value::Null),
+            );
+        }
+        Verdict::Error(_) => {
+            obj.insert("reason".into(), serde_json::Value::String("judge-error".to_string()));
+        }
+        Verdict::Cache => {}
+    }
+    serde_json::Value::Object(obj).to_string()
+}
+
+fn log_gate_skip(policy_name: &'static str, verdict: &Verdict) {
+    let line = log_gate_skip_line(policy_name, verdict);
+    logger::info!("{line}");
+}
+
+/// Readable prompt text for the judge, taken from the request body via the
+/// configured extractor. Falls back to the raw body text if extraction
+/// does not yield a prompt (the request was already accepted by the engine,
+/// so this is not expected in practice).
+fn judge_prompt(extractor: &PromptExtractor, request_body: &[u8]) -> String {
+    if let Ok(v) = serde_json::from_slice::<serde_json::Value>(request_body) {
+        if let ExtractOutcome::Ok(e) = extractor.extract(&v) {
+            return e
+                .prompt
+                .as_str()
+                .replace('\u{1E}', "\n")
+                .replace('\u{1F}', ": ");
+        }
+    }
+    String::from_utf8_lossy(request_body).into_owned()
 }
 
 // =====================================================================
@@ -587,5 +678,80 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(out.iter().any(|(k, _)| k == "Content-Type"));
         assert!(out.iter().any(|(k, _)| k == "X-Request-Id"));
+    }
+
+    #[test]
+    fn write_allowed_cache_is_true() {
+        assert!(write_allowed(&Verdict::Cache, OnGateError::SkipWrite));
+        assert!(write_allowed(&Verdict::Cache, OnGateError::Write));
+    }
+
+    #[test]
+    fn write_allowed_veto_is_false() {
+        let v = Verdict::Veto { question: "q".into(), probability: 0.9 };
+        assert!(!write_allowed(&v, OnGateError::SkipWrite));
+        assert!(!write_allowed(&v, OnGateError::Write));
+    }
+
+    #[test]
+    fn write_allowed_error_follows_on_error() {
+        let e = Verdict::Error("judge request failed or timed out".into());
+        assert!(!write_allowed(&e, OnGateError::SkipWrite));
+        assert!(write_allowed(&e, OnGateError::Write));
+    }
+
+    #[test]
+    fn gate_skip_line_for_veto_has_question_and_probability_only() {
+        let v = Verdict::Veto { question: "time_sensitive".into(), probability: 0.75 };
+        let line = log_gate_skip_line("ai-semantic-cache", &v);
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["policy"], "ai-semantic-cache");
+        assert_eq!(json["event"], "gate-skip");
+        assert_eq!(json["question"], "time_sensitive");
+        assert_eq!(json["probability"], 0.75);
+        assert_eq!(json.as_object().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn gate_skip_line_for_error_uses_fixed_reason_not_error_text() {
+        let v = Verdict::Error("SENTINEL-PROMPT-TEXT SENTINEL-RESPONSE-TEXT sk-sentinel-key".into());
+        let line = log_gate_skip_line("ai-semantic-cache", &v);
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["event"], "gate-skip");
+        assert_eq!(json["reason"], "judge-error");
+        assert_eq!(json.as_object().unwrap().len(), 3);
+        for forbidden in ["SENTINEL-PROMPT-TEXT", "SENTINEL-RESPONSE-TEXT", "sk-sentinel-key"] {
+            assert!(!line.contains(forbidden), "log line leaked {forbidden}: {line}");
+        }
+    }
+
+    #[test]
+    fn gate_setup_debug_does_not_expose_api_key() {
+        let setup = GateSetup {
+            service: Service::default(),
+            cfg: GateConfig {
+                base_url: "https://api.openai.com/v1".into(),
+                api_key: Some("sk-secret".into()),
+                model: "m".into(),
+                timeout_ms: 1000,
+                max_response_chars: 100,
+                on_gate_error: OnGateError::SkipWrite,
+                questions: vec![],
+            },
+        };
+        assert!(!format!("{setup:?}").contains("sk-secret"));
+    }
+
+    #[test]
+    fn judge_prompt_is_readable_text_from_extractor() {
+        let body = br#"{"model":"m","messages":[{"role":"user","content":"What is  Rust?"}]}"#;
+        let p = judge_prompt(&PromptExtractor::Openai, body);
+        assert_eq!(p, "user: What is Rust?");
+    }
+
+    #[test]
+    fn judge_prompt_falls_back_to_raw_body_when_unextractable() {
+        let body = b"not json";
+        assert_eq!(judge_prompt(&PromptExtractor::Openai, body), "not json");
     }
 }

@@ -98,6 +98,7 @@ fn build_driver_config(cfg: &Config) -> DriverConfig {
             .failure_mode
             .clone()
             .unwrap_or_else(|| "fail_open".to_string()),
+        gate: None,
     }
 }
 
