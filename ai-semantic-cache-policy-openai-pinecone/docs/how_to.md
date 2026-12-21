@@ -182,7 +182,7 @@ If you set `questions`, it replaces the defaults entirely (it does not extend th
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `cacheGate.baseUrl` | string (service URL) | `https://api.openai.com/v1` | Required when `cacheGate` is present. `/decisions` is appended to its path. |
+| `cacheGate.baseUrl` | string (service URL) | `https://api.openai.com/v1` | Required when `cacheGate` is present. `/decisions` is appended to its path, so the path must not itself end in `/decisions`; configuration is rejected if it does. |
 | `cacheGate.apiKey` | string (sensitive) | none | Sent as a Bearer token. Optional. |
 | `cacheGate.model` | string | `gpt-6-luna` | Judge model. |
 | `cacheGate.timeoutMs` | integer | `3000` | Judge call timeout. Bounds the added miss-path latency. |
@@ -190,7 +190,7 @@ If you set `questions`, it replaces the defaults entirely (it does not extend th
 | `cacheGate.onGateError` | `skip_write` \| `write` | `skip_write` | What to do when the judge fails (see below). |
 | `cacheGate.questions` | list | the four defaults | Each item: `name` (required), `instructions` (required), `threshold` (0 to 1, default 0.5). |
 
-`onGateError` applies when the judge call times out, fails, returns a non-2xx status or invalid JSON, refuses to answer, omits an answer for one of your questions, or when the prompt cannot be extracted. `skip_write` (default) does not cache the response and logs `gate-skip`; `write` caches it anyway, with no gate-skip log.
+`onGateError` applies when the judge call times out, fails, returns a non-2xx status or invalid JSON, refuses to answer, omits an answer for one of your questions, returns a missing or non-numeric probability, or when the prompt cannot be extracted. `skip_write` (default) does not cache the response and logs `gate-skip`; `write` caches it anyway, with no gate-skip log.
 
 ### 10.5 Worked example: a custom question
 

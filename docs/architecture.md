@@ -306,7 +306,7 @@ Per CLAUDE.md "prefer PDK features over generic Rust":
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `cacheGate.baseUrl` | service URL | `https://api.openai.com/v1` | Required when `cacheGate` is present. `/decisions` is appended to its path |
+| `cacheGate.baseUrl` | service URL | `https://api.openai.com/v1` | Required when `cacheGate` is present. `/decisions` is appended to its path, so the path must not itself end in `/decisions`; configuration is rejected if it does |
 | `cacheGate.apiKey` | string (sensitive) | none | Optional. Sent as `Authorization: Bearer <key>` |
 | `cacheGate.model` | string | `gpt-6-luna` | Judge model |
 | `cacheGate.timeoutMs` | integer | `3000` | Judge call timeout. Also the upper bound on the latency added to a miss response |
@@ -341,13 +341,13 @@ Configure-time validation (`gate::validate`) fails the policy configuration for:
 | Gate prompt extraction fails | treated as a judge error (the raw request body is never sent to the judge) | same |
 | Gate veto (a question's probability >= its threshold) | no write, `gate-skip` logged with `question` and `probability`; client response unaffected | same |
 
-**Gate latency trade-off.** The judge is awaited inside `response_filter` before the cache writes, so a miss response waits for it, up to `timeoutMs` (default 3000 ms) when the judge is slow or down. Cache hits never invoke the judge. A gate failure never changes the response returned to the client; it only affects whether the write happens. `failure_mode` does not apply to the gate; `onGateError` does.
+**Gate latency trade-off.** The judge is awaited inside `response_filter` before the cache writes, so a miss response waits for it, up to `timeoutMs` (default 3000 ms) when the judge is slow or down. Cache hits never invoke the judge. The writes themselves are also awaited before the response returns (section 9.1). A gate failure never changes the response returned to the client; it only affects whether the write happens. `failure_mode` does not apply to the gate; `onGateError` does.
 
 **Sensitive header stripping.** Before persistence, the engine strips hop-by-hop and credential-bearing headers from the upstream response: `Authorization`, `Proxy-Authenticate`, `Proxy-Authorization`, `WWW-Authenticate`, `Set-Cookie`, `Cookie`, `Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`. Operator-supplied custom headers are passed through. This avoids leaking auth state across cache hits — a defensive default the four major competitors do not document.
 
 ### 9.1 Consistency model (best-effort writes)
 
-Both cache writes — platform KV (exact) and the variant's vector store (semantic) — happen in `response_filter`, **after** the upstream response has begun streaming back to the client. Under proxy-wasm, outbound HTTP/KV calls from `response_filter` are best-effort: the client receives the response without waiting for either write to land. (When the optional cache gate is enabled, the judge call is the one exception: it is awaited before the writes, so a miss response waits up to `cacheGate.timeoutMs` for it. See section 4.1.)
+Both cache writes — platform KV (exact) and the variant's vector store (semantic) — are performed in `response_filter`. On a miss, the response returns to the client only after the optional gate judge call (if `cacheGate` is configured) and then both writes have been awaited (`exact_store`, then `Engine::on_response`). The judge adds up to `cacheGate.timeoutMs` (default 3000 ms); the writes are the policy's existing behavior. Write failures are best-effort: they are logged and dropped, and never change the response returned to the client.
 
 Implications operators should know about:
 
@@ -394,11 +394,11 @@ Recommended convention: include the API name in the namespace, e.g. `chat-api-pr
 When the cache gate skips a write, a separate one-line event is logged (INFO). A veto carries the question and probability; a judge error carries a fixed reason and never the error text:
 
 ```json
-{"policy": "ai-semantic-cache", "event": "gate-skip", "question": "time_sensitive", "probability": 0.75}
-{"policy": "ai-semantic-cache", "event": "gate-skip", "reason": "judge-error"}
+{"policy": "ai-semantic-cache-policy-openai-qdrant", "event": "gate-skip", "question": "time_sensitive", "probability": 0.75}
+{"policy": "ai-semantic-cache-policy-openai-qdrant", "event": "gate-skip", "reason": "judge-error"}
 ```
 
-These lines never include the prompt, the response, the cache key, or the API key. `gate-skip` is not an `X-Cache` value; the gate adds no response header.
+The `policy` field holds the variant's `POLICY_NAME` (for example `ai-semantic-cache-policy-openai-pinecone`, `-openai-qdrant`, or `-openai-azure-ai-search`). These lines never include the prompt, the response, the cache key, or the API key. `gate-skip` is not an `X-Cache` value; the gate adds no response header.
 
 `tokens_saved_estimate` is derived from the cached `usage.total_tokens` recorded at write-time, giving FinOps a real number without a full token-tracking policy.
 

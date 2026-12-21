@@ -64,7 +64,7 @@ dependencies = [
 
 [[package]]
 name = "ai_semantic_cache_core"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -79,7 +79,7 @@ dependencies = [
 
 [[package]]
 name = "ai_semantic_cache_openai_azure_ai_search"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ai_semantic_cache_core",
  "anyhow",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "ai_semantic_cache_openai_pinecone"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ai_semantic_cache_core",
  "anyhow",
@@ -117,7 +117,7 @@ dependencies = [
 
 [[package]]
 name = "ai_semantic_cache_openai_qdrant"
-version = "1.0.1"
+version = "1.1.0"
 dependencies = [
  "ai_semantic_cache_core",
  "anyhow",
