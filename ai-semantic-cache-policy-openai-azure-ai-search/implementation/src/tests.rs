@@ -58,6 +58,83 @@ mod tests {
         )
     }
 
+    /// Base config plus an arbitrary `cacheGate` object.
+    fn cfg_with_gate(gate: serde_json::Value) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(&cfg(
+            "https://api.openai.com/v1",
+            "https://my-svc.search.windows.net",
+        ))
+        .unwrap();
+        v["cacheGate"] = gate;
+        v.to_string()
+    }
+
+    #[test]
+    fn configure_accepts_valid_cache_gate() {
+        let response = run(&cfg_with_gate(json!({
+            "baseUrl": "https://api.openai.com/v1",
+            "apiKey": "sk-gate",
+            "questions": [
+                {"name": "time_sensitive", "instructions": "Is it time sensitive?"},
+                {"name": "pii", "instructions": "Personal data?", "threshold": 0.7}
+            ]
+        })));
+        assert_eq!(response.status_code(), 200);
+    }
+
+    #[test]
+    fn configure_accepts_cache_gate_with_default_questions() {
+        // `questions` omitted: the built-in question set applies.
+        let response = run(&cfg_with_gate(json!({
+            "baseUrl": "https://api.openai.com/v1"
+        })));
+        assert_eq!(response.status_code(), 200);
+    }
+
+    #[test]
+    fn configure_rejects_cache_gate_with_empty_questions() {
+        let response = run(&cfg_with_gate(json!({
+            "baseUrl": "https://api.openai.com/v1",
+            "questions": []
+        })));
+        assert_ne!(
+            response.status_code(),
+            200,
+            "cacheGate.questions: [] must fail policy init"
+        );
+    }
+
+    #[test]
+    fn configure_rejects_cache_gate_with_duplicate_question_names() {
+        let response = run(&cfg_with_gate(json!({
+            "baseUrl": "https://api.openai.com/v1",
+            "questions": [
+                {"name": "dup", "instructions": "a"},
+                {"name": "dup", "instructions": "b"}
+            ]
+        })));
+        assert_ne!(
+            response.status_code(),
+            200,
+            "duplicate cacheGate question names must fail policy init"
+        );
+    }
+
+    #[test]
+    fn configure_rejects_cache_gate_baseurl_ending_in_decisions() {
+        // The judge helper appends `/decisions` itself, so a pasted full
+        // URL would produce `/v1/decisions/decisions`. Must fail at startup.
+        let response = run(&cfg_with_gate(json!({
+            "baseUrl": "https://api.openai.com/v1/decisions",
+            "questions": [{"name": "q", "instructions": "x"}]
+        })));
+        assert_ne!(
+            response.status_code(),
+            200,
+            "cacheGate.baseUrl ending in `/decisions` must fail policy init"
+        );
+    }
+
     #[test]
     fn configure_accepts_well_formed_urls() {
         let response = run(&cfg(

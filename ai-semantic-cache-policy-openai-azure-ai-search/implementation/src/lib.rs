@@ -20,12 +20,14 @@ mod generated;
 mod tests;
 
 use crate::generated::config::{
-    Config, EmbedderConfig as GenEmbedder, VectordbConfig as GenStore,
+    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder,
+    VectordbConfig as GenStore,
 };
 use ai_semantic_cache_core::{
-    driver::{self, DriverConfig},
+    driver::{self, DriverConfig, GateSetup},
     embed::{Embedder, PdkOpenAICompatibleEmbedder},
     error::StoreError,
+    gate::{self, GateConfig, GateQuestion, OnGateError},
     key::CacheKey,
     store::{CachedPayload, Match, VectorStore},
 };
@@ -61,7 +63,14 @@ async fn configure(
         cfg.vectordb.endpoint.uri().path(),
         &["/indexes", "/docs"],
     )?;
-    let driver_cfg = build_driver_config(&cfg);
+    if let Some(g) = cfg.cache_gate.as_ref() {
+        driver::reject_service_path_with_suffix(
+            "cacheGate.baseUrl",
+            g.base_url.uri().path(),
+            &["/decisions"],
+        )?;
+    }
+    let driver_cfg = build_driver_config(&cfg)?;
     let embedder_factory = build_embedder_factory(cfg.embedder.clone());
     let store_factory = build_store_factory(cfg.vectordb.clone());
     driver::run(
@@ -75,8 +84,45 @@ async fn configure(
     .await
 }
 
-fn build_driver_config(cfg: &Config) -> DriverConfig {
-    DriverConfig {
+/// Map the optional `cacheGate` block to the core `GateSetup`, applying
+/// defaults for unset fields and validating the question list. A
+/// validation failure fails policy configuration.
+fn build_gate_setup(g: &GenGate) -> Result<GateSetup> {
+    let questions = match g.questions.as_ref() {
+        Some(qs) => qs
+            .iter()
+            .map(|q| GateQuestion {
+                name: q.name.clone(),
+                instructions: q.instructions.clone(),
+                threshold: q.threshold.unwrap_or(0.5) as f32,
+            })
+            .collect(),
+        None => gate::default_questions(),
+    };
+    let on_gate_error = match g.on_gate_error.as_deref().unwrap_or("skip_write") {
+        "skip_write" => OnGateError::SkipWrite,
+        "write" => OnGateError::Write,
+        other => anyhow::bail!("cacheGate.onGateError: unknown value '{other}'"),
+    };
+    let gate_cfg = GateConfig {
+        base_url: g.base_url.uri().to_string(),
+        api_key: g.api_key.clone(),
+        model: g.model.clone().unwrap_or_else(|| "gpt-6-luna".to_string()),
+        timeout_ms: g.timeout_ms.unwrap_or(3000).max(1) as u64,
+        max_response_chars: g.max_response_chars.unwrap_or(8000).max(1) as usize,
+        on_gate_error,
+        questions,
+    };
+    gate::validate(&gate_cfg).map_err(|e| anyhow::anyhow!(e))?;
+    Ok(GateSetup {
+        service: g.base_url.clone(),
+        cfg: gate_cfg,
+    })
+}
+
+fn build_driver_config(cfg: &Config) -> Result<DriverConfig> {
+    let gate = cfg.cache_gate.as_ref().map(build_gate_setup).transpose()?;
+    Ok(DriverConfig {
         policy_name: POLICY_NAME,
         namespace: cfg.namespace.clone(),
         similarity_threshold: cfg.similarity_threshold.unwrap_or(0.92) as f32,
@@ -98,8 +144,8 @@ fn build_driver_config(cfg: &Config) -> DriverConfig {
             .failure_mode
             .clone()
             .unwrap_or_else(|| "fail_open".to_string()),
-        gate: None,
-    }
+        gate,
+    })
 }
 
 fn build_embedder_factory(emb: GenEmbedder) -> driver::EmbedderFactory {
