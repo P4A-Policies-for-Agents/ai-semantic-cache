@@ -103,6 +103,7 @@ dependencies = [
  "ai_semantic_cache_core",
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "hex",
  "httpmock",
  "pdk",

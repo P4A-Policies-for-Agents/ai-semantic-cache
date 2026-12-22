@@ -246,8 +246,11 @@ async fn semantic_cache_hit_above_threshold() -> anyhow::Result<()> {
         })
         .await;
 
-    // CachedPayload serializes `body: Vec<u8>` as a JSON byte array.
-    let cached_body = "{\"id\":\"chatcmpl-cached\",\"choices\":[{\"message\":{\"content\":\"replayed\"}}],\"usage\":{\"total_tokens\":7}}".as_bytes().to_vec();
+    // CachedPayload serializes `body: Vec<u8>` as a base64 string (see
+    // `body_base64` in ai-semantic-cache-core). This is the base64 of
+    // {"id":"chatcmpl-cached","choices":[{"message":{"content":"replayed"}}],"usage":{"total_tokens":7}}
+    let cached_body =
+        "eyJpZCI6ImNoYXRjbXBsLWNhY2hlZCIsImNob2ljZXMiOlt7Im1lc3NhZ2UiOnsiY29udGVudCI6InJlcGxheWVkIn19XSwidXNhZ2UiOnsidG90YWxfdG9rZW5zIjo3fX0=";
     let cached_payload = json!({
         "status": 200,
         "headers": [["content-type", "application/json"]],

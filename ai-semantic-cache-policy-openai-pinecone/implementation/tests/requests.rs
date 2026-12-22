@@ -3,6 +3,7 @@
 
 mod common;
 
+use base64::Engine as _;
 use httpmock::MockServer;
 use pdk_test::services::flex::{ApiConfig, Flex, FlexConfig, PolicyConfig};
 use pdk_test::services::httpmock::{HttpMock, HttpMockConfig};
@@ -142,12 +143,12 @@ fn pinecone_query_response(matches: Vec<(f64, &str)>) -> serde_json::Value {
 }
 
 fn cached_payload_json(body: &str) -> String {
-    // CachedPayload serializes `body: Vec<u8>` as a JSON array of bytes.
-    let body_bytes: Vec<u8> = body.as_bytes().to_vec();
+    // CachedPayload serializes `body: Vec<u8>` as a base64 string (`body_base64` in the core crate).
+    let body_b64 = base64::engine::general_purpose::STANDARD.encode(body.as_bytes());
     json!({
         "status": 200,
         "headers": [["content-type", "application/json"]],
-        "body": body_bytes,
+        "body": body_b64,
         "usage_total_tokens": 42,
         "written_at": 1716300000_u64
     })

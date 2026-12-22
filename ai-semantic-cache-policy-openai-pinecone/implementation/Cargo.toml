@@ -25,6 +25,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 
 [dev-dependencies]
+base64 = { workspace = true }
 pdk-test = { workspace = true }
 pdk-unit = { workspace = true, features = ["experimental_local_mode"] }
 httpmock = { workspace = true }
