@@ -189,7 +189,9 @@ async fn pre_seeded_point_short_circuits_with_hit_semantic() -> anyhow::Result<(
     let cached_payload = json!({
         "status": 200,
         "headers": [["content-type", "application/json"]],
-        "body": "{\"id\":\"chatcmpl-cached\",\"choices\":[{\"message\":{\"content\":\"replayed\"}}],\"usage\":{\"total_tokens\":7}}".as_bytes().to_vec(),
+        // `body` is a base64 string (see `body_base64` in ai-semantic-cache-core): this encodes
+        // {"id":"chatcmpl-cached","choices":[{"message":{"content":"replayed"}}],"usage":{"total_tokens":7}}
+        "body": "eyJpZCI6ImNoYXRjbXBsLWNhY2hlZCIsImNob2ljZXMiOlt7Im1lc3NhZ2UiOnsiY29udGVudCI6InJlcGxheWVkIn19XSwidXNhZ2UiOnsidG90YWxfdG9rZW5zIjo3fX0=",
         "usage_total_tokens": 7,
         "written_at": 1716300000_u64
     }).to_string();
