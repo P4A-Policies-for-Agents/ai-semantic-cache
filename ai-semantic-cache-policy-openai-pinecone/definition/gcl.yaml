@@ -119,4 +119,45 @@ spec:
       type: string
       enum: [fail_open, fail_closed]
       default: fail_open
+    cacheGate:
+      type: object
+      title: Cache Gate (OpenAI Decisions)
+      description: Optional LLM-judged cache-write gate. Omit to disable.
+      properties:
+        baseUrl:
+          type: string
+          format: service
+          title: Decisions Base URL
+          default: https://api.openai.com/v1
+        apiKey:
+          type: string
+          title: Decisions API Key
+          "@context":
+            "@characteristics":
+              - "security:sensitive"
+        model:
+          type: string
+          default: gpt-6-luna
+        timeoutMs:
+          type: integer
+          default: 3000
+          minimum: 1
+        maxResponseChars:
+          type: integer
+          default: 8000
+          minimum: 1
+        onGateError:
+          type: string
+          enum: [skip_write, write]
+          default: skip_write
+        questions:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              instructions: {type: string}
+              threshold: {type: number, minimum: 0.0, maximum: 1.0, default: 0.5}
+            required: [name, instructions]
+      required: [baseUrl]
   required: [namespace, embedder, vectordb]

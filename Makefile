@@ -69,7 +69,7 @@ clean: ## Clean build artifacts
 
 .PHONY: setup
 setup: ## Install required tools
-	@cargo install cargo-anypoint@1.8.0
+	@cargo install cargo-anypoint@1.11.0
 
 .PHONY: help
 help:

@@ -154,6 +154,19 @@ sequenceDiagram
     end
 ```
 
+### 4.1 Cache gate (optional)
+
+When `cacheGate` is configured, `response_filter` asks an OpenAI Decisions-style judge whether the response may be cached, before either cache write. The gate:
+
+- runs only when the request decision is Forward (a miss) and the upstream status is in `cache_response_status_codes`. It never runs on `hit-exact`, `hit-semantic`, `bypass-*`, or `skip-*` outcomes, and it adds no response header;
+- calls `POST <baseUrl>/decisions` once per eligible miss, with the extracted prompt and the upstream response, and receives one probability per question;
+- uses a single verdict for BOTH writes (platform-KV exact and vector-store semantic);
+- **Polarity:** every question is a risk, so yes = do NOT cache. A question vetoes the write when its probability is `>=` its `threshold` (inclusive, default 0.5);
+- is **awaited inside `response_filter` before the writes**. The client's miss response therefore waits on the judge, up to `timeoutMs` (default 3000 ms). This is a deliberate latency trade-off on the miss path; hits are unaffected;
+- does not truncate the prompt (no cap is configured). The response text is truncated to its first `maxResponseChars` characters (default 8000, counted as characters, never splitting one) before it is sent.
+
+On a veto, or on a judge error handled as skip, the response still reaches the client unchanged and a `gate-skip` log line is emitted (section 10.2).
+
 ## 5. Cache Key Composition
 
 ```
@@ -199,6 +212,7 @@ The configured `similarity_threshold` is a single scalar that the policy compare
 | `config` | Strongly-typed shared config (`Ttl`, `Threshold`, `Scope`, `FailureMode`) | `serde` |
 | `engine` | Orchestrates request/response flow, returns `Decision` (Continue / ShortCircuit / WriteAfter) | core internals |
 | `error` | `CacheError` + `EmbedError` + `StoreError` enums | `thiserror`-style hand-rolled |
+| `gate` | Optional cache gate: `GateConfig` / `GateQuestion` / `OnGateError`, `default_questions()`, configure-time `validate`, `build_decisions_body`, `evaluate_answers` (returns a `Verdict`: `Cache` / `Veto` / `Error`), and `PdkOpenAIDecisionsGate` (PDK `HttpClient` judge call) | pdk `http_client`, `serde_json` |
 
 **`PromptExtractor` enum** ships variants for `OpenAI | Anthropic | Cohere | Mistral | Bedrock | Vertex | DataWeave(expr)`. The MVP variant binary uses only `OpenAI` and `DataWeave` — the others live in core for the next variants to pick up without code duplication.
 
@@ -288,6 +302,29 @@ Per CLAUDE.md "prefer PDK features over generic Rust":
 | `cache_response_status_codes` | list[uint] | `[200]` | Upstream status codes eligible for caching |
 | `failure_mode` | enum | `fail_open` | `fail_open` forwards upstream on cache infra error; `fail_closed` returns 503 |
 
+**`cacheGate`** (optional object; omit to disable the gate). Field names are the `gcl.yaml` names, identical in all three variants.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `cacheGate.baseUrl` | service URL | `https://api.openai.com/v1` | Required when `cacheGate` is present. `/decisions` is appended to its path, so the path must not itself end in `/decisions`; configuration is rejected if it does |
+| `cacheGate.apiKey` | string (sensitive) | none | Optional. Sent as `Authorization: Bearer <key>` |
+| `cacheGate.model` | string | `gpt-6-luna` | Judge model |
+| `cacheGate.timeoutMs` | integer | `3000` | Judge call timeout. Also the upper bound on the latency added to a miss response |
+| `cacheGate.maxResponseChars` | integer (min 1) | `8000` | The upstream response is truncated to this many characters before it is sent to the judge. The prompt is not truncated |
+| `cacheGate.onGateError` | enum | `skip_write` | `skip_write` or `write`: whether to skip or perform the cache write when the judge errors |
+| `cacheGate.questions` | list | the four defaults | Items: `name` (required), `instructions` (required), `threshold` (number in [0,1], default `0.5`). Replaces the defaults when set |
+
+Default questions (each `threshold: 0.5`; yes = do not cache):
+
+| Name | Instruction text |
+|---|---|
+| `time_sensitive` | Is the response time-sensitive, such that it may be stale or wrong if reused later (for example current events, prices, weather, dates, or live status)? |
+| `contains_personal_data` | Does the prompt or the response contain personal data about a specific individual (for example names with contact details, account numbers, health or financial details)? |
+| `is_refusal_or_error` | Is the response a refusal, an apology for being unable to help, or an error message rather than a real answer to the prompt? |
+| `non_deterministic_or_creative` | Is the response non-deterministic or creative output (for example a story, a poem, brainstormed ideas, or a random choice) that a different reply would equally satisfy? |
+
+Configure-time validation (`gate::validate`) fails the policy configuration for: an empty question list, more than 400 questions, an empty or duplicate `name`, or a `threshold` outside [0, 1]. Write questions with the polarity above: a question like "Is the answer deterministic?" inverts the behavior (deterministic answers would be refused caching); write "Is the answer non-deterministic?" instead.
+
 ## 9. Failure Semantics
 
 | Failure | `fail_open` (default) | `fail_closed` |
@@ -299,12 +336,18 @@ Per CLAUDE.md "prefer PDK features over generic Rust":
 | Platform KV exact-cache write error | log, return upstream response | same — exact-cache write is best-effort |
 | Malformed request body | forward upstream untouched, `cache_event=skip-unparseable` | same |
 | Upstream non-2xx (or status not in `cache_response_status_codes`) | forward, no write | same |
+| Gate judge timeout / transport error / non-2xx / invalid JSON | `onGateError=skip_write` (default): no write, `gate-skip` logged with `reason=judge-error`. `onGateError=write`: write proceeds, no `gate-skip` log | same, independent of `failure_mode` |
+| Gate judge refusal, missing answer for a question, or missing/non-numeric probability | same as above (treated as a judge error) | same |
+| Gate prompt extraction fails | treated as a judge error (the raw request body is never sent to the judge) | same |
+| Gate veto (a question's probability >= its threshold) | no write, `gate-skip` logged with `question` and `probability`; client response unaffected | same |
+
+**Gate latency trade-off.** The judge is awaited inside `response_filter` before the cache writes, so a miss response waits for it, up to `timeoutMs` (default 3000 ms) when the judge is slow or down. Cache hits never invoke the judge. The writes themselves are also awaited before the response returns (section 9.1). A gate failure never changes the response returned to the client; it only affects whether the write happens. `failure_mode` does not apply to the gate; `onGateError` does.
 
 **Sensitive header stripping.** Before persistence, the engine strips hop-by-hop and credential-bearing headers from the upstream response: `Authorization`, `Proxy-Authenticate`, `Proxy-Authorization`, `WWW-Authenticate`, `Set-Cookie`, `Cookie`, `Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`. Operator-supplied custom headers are passed through. This avoids leaking auth state across cache hits — a defensive default the four major competitors do not document.
 
 ### 9.1 Consistency model (best-effort writes)
 
-Both cache writes — platform KV (exact) and the variant's vector store (semantic) — happen in `response_filter`, **after** the upstream response has begun streaming back to the client. Under proxy-wasm, outbound HTTP/KV calls from `response_filter` are best-effort: the client receives the response without waiting for either write to land.
+Both cache writes — platform KV (exact) and the variant's vector store (semantic) — are performed in `response_filter`. On a miss, the response returns to the client only after the optional gate judge call (if `cacheGate` is configured) and then both writes have been awaited (`exact_store`, then `Engine::on_response`). The judge adds up to `cacheGate.timeoutMs` (default 3000 ms); the writes are the policy's existing behavior. Write failures are best-effort: they are logged and dropped, and never change the response returned to the client.
 
 Implications operators should know about:
 
@@ -348,6 +391,15 @@ Recommended convention: include the API name in the namespace, e.g. `chat-api-pr
 }
 ```
 
+When the cache gate skips a write, a separate one-line event is logged (INFO). A veto carries the question and probability; a judge error carries a fixed reason and never the error text:
+
+```json
+{"policy": "ai-semantic-cache-policy-openai-qdrant", "event": "gate-skip", "question": "time_sensitive", "probability": 0.75}
+{"policy": "ai-semantic-cache-policy-openai-qdrant", "event": "gate-skip", "reason": "judge-error"}
+```
+
+The `policy` field holds the variant's `POLICY_NAME` (for example `ai-semantic-cache-policy-openai-pinecone`, `-openai-qdrant`, or `-openai-azure-ai-search`). These lines never include the prompt, the response, the cache key, or the API key. `gate-skip` is not an `X-Cache` value; the gate adds no response header.
+
 `tokens_saved_estimate` is derived from the cached `usage.total_tokens` recorded at write-time, giving FinOps a real number without a full token-tracking policy.
 
 ### 10.3 Policy violations
@@ -388,6 +440,10 @@ Boot the wasm policy under `pdk-test` against `httpmock` servers simulating both
 | `fail_closed_on_store_error` | Pinecone mock returns 5xx on `/query`, `failure_mode=fail_closed` | 503 returned to client |
 | `non_2xx_responses_not_cached` | upstream returns 429 | no `HSET` |
 | `ttl_expired_treated_as_miss` | seeded entry with `EXPIRE 1` then sleep | miss, upstream called, entry rewritten |
+
+**Gate integration tests** (`tests/cache_gate.rs` in each variant). Two APIs share one gateway and one httpmock backend (judge at `/v1/decisions`) and differ only in `cacheGate.onGateError` (`skip_write` and `write`). All cases use the miss path. Cases: veto (no writes), probabilities below threshold (both writes), judge error under `skip_write` (no writes) and under `write` (writes), judge refusal, and a judge that stalls past `timeoutMs`. "Write happened" is observed by polling the vector-store upsert and a follow-up `hit-exact`; "write absent" assertions settle for a fixed interval first. Core unit tests in `gate.rs` and `driver.rs` cover question validation, truncation, request body shape, answer evaluation (including refusal precedence), and the `gate-skip` log line contents.
+
+> Known issue, tracked separately: the pre-existing semantic-hit integration tests currently fail in all three variants (a fixture defect that predates the cache gate). The gate tests deliberately avoid the semantic-hit path.
 
 `pdk-test` `FlexConfig` (still "Flex" per CLAUDE.md until the toolchain catches up to the Omni rebrand) wires the wasm + the two mockservers in each test; `common/mod.rs` provides `seed_pinecone(...)`, `assert_cache_event(...)`, `make_request(model, prompt)` helpers.
 

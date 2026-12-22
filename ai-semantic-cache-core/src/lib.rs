@@ -9,6 +9,7 @@ pub mod embed;
 pub mod engine;
 pub mod error;
 pub mod extract;
+pub mod gate;
 pub mod key;
 pub mod replay;
 pub mod store;
