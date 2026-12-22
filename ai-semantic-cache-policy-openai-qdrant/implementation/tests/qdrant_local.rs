@@ -15,7 +15,9 @@
 // which `pdk-test` doesn't currently expose; the family-level docs name
 // Docker Desktop as a hard prerequisite for local dev + CI.
 //
-// Run with: `make test` (or `cargo test --test qdrant_local`).
+// These tests are `#[ignore]`d so CI (a Linux runner without `host.docker.internal`)
+// skips them; run them locally with
+// `cargo test --test qdrant_local -- --ignored --nocapture --test-threads=1`.
 
 mod common;
 
@@ -31,6 +33,7 @@ const COLLECTION: &str = "ai-semantic-cache-test";
 const DIMENSION: u32 = 3;
 
 #[pdk_test]
+#[ignore = "needs a real Qdrant on the host reachable as host.docker.internal (Docker Desktop only); run locally with `-- --ignored`"]
 async fn miss_then_qdrant_records_upsert() -> anyhow::Result<()> {
     let _qdrant = qd::QdrantLocal::start()?;
     qd::wait_ready().await?;
@@ -176,6 +179,7 @@ async fn miss_then_qdrant_records_upsert() -> anyhow::Result<()> {
 }
 
 #[pdk_test]
+#[ignore = "needs a real Qdrant on the host reachable as host.docker.internal (Docker Desktop only); run locally with `-- --ignored`"]
 async fn pre_seeded_point_short_circuits_with_hit_semantic() -> anyhow::Result<()> {
     let _qdrant = qd::QdrantLocal::start()?;
     qd::wait_ready().await?;

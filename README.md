@@ -16,14 +16,19 @@ All three variants are at version **1.1.0** and include the optional **cache gat
 
 ## Prerequisites
 
-- **Docker Desktop** (mac/Windows). Integration tests for the
-  Pinecone and Qdrant variants run a host-side vector-DB container
-  (`pinecone-local` / `qdrant`) alongside the `pdk-test` composite, and
-  rely on Docker Desktop's auto-resolved `host.docker.internal` for the
-  gateway container to reach it. Plain Linux Docker is **not supported**
-  for these tests because `pdk-test` does not expose a way to add
-  `--add-host=host.docker.internal:host-gateway` to the gateway
-  container.
+- **Docker** for the integration tests. The default test run (`make test` /
+  `make test-ci`) uses a mock backend only, so it works on Docker Desktop and
+  on plain Linux Docker (CI).
+- **Docker Desktop** (mac/Windows), only for the real-database tests of the
+  Pinecone and Qdrant variants (`pinecone_local.rs`, `qdrant_local.rs`). They
+  run a host-side vector-DB container (`pinecone-local` / `qdrant`) and rely
+  on Docker Desktop's auto-resolved `host.docker.internal` for the gateway
+  container to reach it. Plain Linux Docker is **not supported** for these
+  because `pdk-test` does not expose a way to add
+  `--add-host=host.docker.internal:host-gateway` to the gateway container.
+  They are `#[ignore]`d, so they do not run by default. Run them locally with
+  `cargo test --test pinecone_local -- --ignored --nocapture --test-threads=1`
+  (or `--test qdrant_local`), with `POLICY_REF_NAME` set as the Makefile does.
 - `cargo-anypoint` 1.8.0 (installed via `make setup`).
 - `anypoint-cli-v4` for `make test` (installs the wasm into
   `policies_config/` so the gateway can load it).
