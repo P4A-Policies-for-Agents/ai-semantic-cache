@@ -33,7 +33,9 @@ struct TestSetup {
 
 impl std::fmt::Debug for TestSetup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TestSetup").field("api_url", &self.api_url).finish()
+        f.debug_struct("TestSetup")
+            .field("api_url", &self.api_url)
+            .finish()
     }
 }
 
@@ -108,7 +110,10 @@ async fn setup_test() -> anyhow::Result<&'static TestSetup> {
     let mock_server = MockServer::connect_async(backend.socket()).await;
     std::mem::forget(composite);
 
-    let setup = TestSetup { api_url, mock_server };
+    let setup = TestSetup {
+        api_url,
+        mock_server,
+    };
     TEST_SETUP.set(setup).expect("once");
     Ok(TEST_SETUP.get().unwrap())
 }
@@ -130,15 +135,20 @@ async fn cache_miss_writes_to_index() -> anyhow::Result<()> {
     setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
@@ -171,24 +181,32 @@ async fn cache_miss_writes_to_index() -> anyhow::Result<()> {
     let upstream = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "id": "chatcmpl-azure-miss",
-                    "choices": [{"message": {"content": "fresh"}}],
-                    "usage": {"total_tokens": 9}
-                }).to_string());
+                .body(
+                    json!({
+                        "id": "chatcmpl-azure-miss",
+                        "choices": [{"message": {"content": "fresh"}}],
+                        "usage": {"total_tokens": 9}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
     let resp = reqwest::Client::new()
         .post(format!("{}/v1/chat/completions", setup.api_url))
         .header("Content-Type", "application/json")
-        .body(json!({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}]
-        }).to_string())
+        .body(
+            json!({
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}]
+            })
+            .to_string(),
+        )
         .send()
         .await?;
 
@@ -211,15 +229,20 @@ async fn semantic_cache_hit_above_threshold() -> anyhow::Result<()> {
     setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [0.4, 0.5, 0.6]}],
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.4, 0.5, 0.6]}],
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
@@ -243,39 +266,52 @@ async fn semantic_cache_hit_above_threshold() -> anyhow::Result<()> {
                 .body_contains(format!("model eq '{model}'"));
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "value": [{
-                        "@search.score": 0.97,
-                        "id": format!("azure-ns_{model}_abc123"),
-                        "namespace": "azure-ns",
-                        "model": model,
-                        "prompt_sha": "abc123",
-                        "cached": cached_payload
-                    }]
-                }).to_string());
+                .body(
+                    json!({
+                        "value": [{
+                            "@search.score": 0.97,
+                            "id": format!("azure-ns_{model}_abc123"),
+                            "namespace": "azure-ns",
+                            "model": model,
+                            "prompt_sha": "abc123",
+                            "cached": cached_payload
+                        }]
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
     let upstream_must_not_fire = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
-            then.status(500).body("upstream should not be called on hit");
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
+            then.status(500)
+                .body("upstream should not be called on hit");
         })
         .await;
 
     let resp = reqwest::Client::new()
         .post(format!("{}/v1/chat/completions", setup.api_url))
         .header("Content-Type", "application/json")
-        .body(json!({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}]
-        }).to_string())
+        .body(
+            json!({
+                "model": model,
+                "messages": [{"role": "user", "content": prompt}]
+            })
+            .to_string(),
+        )
         .send()
         .await?;
 
     assert_eq!(resp.status(), 200);
-    let cache = resp.headers().get("X-Cache").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let cache = resp
+        .headers()
+        .get("X-Cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     assert!(
         cache.starts_with("hit-semantic"),
         "expected hit-semantic*, got {cache}"
@@ -293,22 +329,29 @@ async fn bypass_on_stream() -> anyhow::Result<()> {
     let embeddings = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [0.0, 0.0, 0.0]}],
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.0, 0.0, 0.0]}],
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
     let upstream = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
                 .body(json!({"id": "chatcmpl-azure-stream"}).to_string());
@@ -318,11 +361,14 @@ async fn bypass_on_stream() -> anyhow::Result<()> {
     let resp = reqwest::Client::new()
         .post(format!("{}/v1/chat/completions", setup.api_url))
         .header("Content-Type", "application/json")
-        .body(json!({
-            "model": "gpt-4o-mini",
-            "stream": true,
-            "messages": [{"role": "user", "content": prompt}]
-        }).to_string())
+        .body(
+            json!({
+                "model": "gpt-4o-mini",
+                "stream": true,
+                "messages": [{"role": "user", "content": prompt}]
+            })
+            .to_string(),
+        )
         .send()
         .await?;
 

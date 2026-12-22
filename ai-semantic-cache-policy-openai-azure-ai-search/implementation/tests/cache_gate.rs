@@ -189,7 +189,9 @@ struct MissMocks<'a> {
 async fn mock_miss_path<'a>(server: &'a MockServer, model: &str, prompt: &str) -> MissMocks<'a> {
     server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
                 .body(
@@ -366,7 +368,14 @@ async fn gate_veto_skips_upsert() -> anyhow::Result<()> {
 
     let m = mock_miss_path(&setup.mock_server, model, prompt).await;
     // time_sensitive = 0.9 >= threshold 0.5 -> veto.
-    let judge = mock_judge(&setup.mock_server, prompt, 200, judge_answers(0.9, 0.1), None).await;
+    let judge = mock_judge(
+        &setup.mock_server,
+        prompt,
+        200,
+        judge_answers(0.9, 0.1),
+        None,
+    )
+    .await;
 
     let resp = post_chat(&setup.skip_url, model, prompt).await?;
     assert_eq!(resp.status(), 200);
@@ -386,7 +395,14 @@ async fn gate_pass_writes() -> anyhow::Result<()> {
 
     let m = mock_miss_path(&setup.mock_server, model, prompt).await;
     // Every answer below its threshold -> cache.
-    let judge = mock_judge(&setup.mock_server, prompt, 200, judge_answers(0.1, 0.2), None).await;
+    let judge = mock_judge(
+        &setup.mock_server,
+        prompt,
+        200,
+        judge_answers(0.1, 0.2),
+        None,
+    )
+    .await;
 
     let resp = post_chat(&setup.skip_url, model, prompt).await?;
     assert_eq!(resp.status(), 200);
@@ -495,7 +511,10 @@ async fn gate_stall_applies_on_error() -> anyhow::Result<()> {
     .await;
     let t = Instant::now();
     let resp = post_chat(&setup.skip_url, model, prompt).await?;
-    assert!(t.elapsed() < STALL, "response must not wait for the stalled judge");
+    assert!(
+        t.elapsed() < STALL,
+        "response must not wait for the stalled judge"
+    );
     assert_eq!(resp.status(), 200);
     assert_eq!(x_cache(&resp), "miss");
     m.upstream.assert_async().await;
@@ -519,7 +538,10 @@ async fn gate_stall_applies_on_error() -> anyhow::Result<()> {
     .await;
     let t = Instant::now();
     let resp = post_chat(&setup.write_url, model, prompt).await?;
-    assert!(t.elapsed() < STALL, "response must not wait for the stalled judge");
+    assert!(
+        t.elapsed() < STALL,
+        "response must not wait for the stalled judge"
+    );
     assert_eq!(resp.status(), 200);
     assert_eq!(x_cache(&resp), "miss");
     m.upstream.assert_async().await;

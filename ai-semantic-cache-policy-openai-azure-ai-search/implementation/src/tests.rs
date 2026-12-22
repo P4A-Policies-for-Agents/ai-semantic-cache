@@ -182,4 +182,29 @@ mod tests {
             "vectordb.endpoint ending in `/docs` must fail policy init"
         );
     }
+    #[test]
+    fn configure_accepts_valid_config_in_local_mode() {
+        // Local mode is how a gateway without a control-plane connection runs the policy.
+        let mut tester = UnitTestBuilder::default()
+            .local_mode()
+            .with_config(&cfg(
+                "https://api.openai.com/v1",
+                "https://my-svc.search.windows.net",
+            ))
+            .with_backend(
+                UnitHttpResponse::new(200)
+                    .with_header("content-type", "application/json")
+                    .with_body(r#"{"ok":true}"#),
+            )
+            .with_entrypoint(crate::configure);
+        let response = tester.request(
+            UnitHttpRequest::post()
+                .with_path("/v1/chat/completions")
+                .with_header("content-type", "application/json")
+                .with_body(
+                    r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#,
+                ),
+        );
+        assert_eq!(response.status_code(), 200);
+    }
 }

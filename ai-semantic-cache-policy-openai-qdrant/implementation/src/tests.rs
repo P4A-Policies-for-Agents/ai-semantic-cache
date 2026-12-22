@@ -59,11 +59,8 @@ mod tests {
 
     /// Base config plus an arbitrary `cacheGate` object.
     fn cfg_with_gate(gate: serde_json::Value) -> String {
-        let mut v: serde_json::Value = serde_json::from_str(&cfg(
-            "https://api.openai.com/v1",
-            "http://qdrant:6333",
-        ))
-        .unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_str(&cfg("https://api.openai.com/v1", "http://qdrant:6333")).unwrap();
         v["cacheGate"] = gate;
         v.to_string()
     }
@@ -177,5 +174,27 @@ mod tests {
             200,
             "vectordb.baseUrl ending in `/points/search` must fail policy init"
         );
+    }
+    #[test]
+    fn configure_accepts_valid_config_in_local_mode() {
+        // Local mode is how a gateway without a control-plane connection runs the policy.
+        let mut tester = UnitTestBuilder::default()
+            .local_mode()
+            .with_config(&cfg("https://api.openai.com/v1", "http://qdrant:6333"))
+            .with_backend(
+                UnitHttpResponse::new(200)
+                    .with_header("content-type", "application/json")
+                    .with_body(r#"{"ok":true}"#),
+            )
+            .with_entrypoint(crate::configure);
+        let response = tester.request(
+            UnitHttpRequest::post()
+                .with_path("/v1/chat/completions")
+                .with_header("content-type", "application/json")
+                .with_body(
+                    r#"{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}"#,
+                ),
+        );
+        assert_eq!(response.status_code(), 200);
     }
 }
