@@ -15,7 +15,9 @@
 // which `pdk-test` doesn't currently expose; the family-level docs name
 // Docker Desktop as a hard prerequisite for local dev + CI.
 //
-// Run with: `make test` (or `cargo test --test pinecone_local`).
+// These tests are `#[ignore]`d so CI (a Linux runner without `host.docker.internal`)
+// skips them; run them locally with
+// `cargo test --test pinecone_local -- --ignored --nocapture --test-threads=1`.
 
 mod common;
 
@@ -31,6 +33,7 @@ const INDEX_NAME: &str = "ai-semantic-cache-test";
 const DIMENSION: u32 = 3;
 
 #[pdk_test]
+#[ignore = "needs a real Pinecone Local on the host reachable as host.docker.internal (Docker Desktop only); run locally with `-- --ignored`"]
 async fn miss_then_pinecone_records_upsert() -> anyhow::Result<()> {
     let _pinecone = pc::PineconeLocal::start()?;
     pc::wait_ready().await?;
@@ -177,6 +180,7 @@ async fn miss_then_pinecone_records_upsert() -> anyhow::Result<()> {
 }
 
 #[pdk_test]
+#[ignore = "needs a real Pinecone Local on the host reachable as host.docker.internal (Docker Desktop only); run locally with `-- --ignored`"]
 async fn pre_seeded_vector_short_circuits_with_hit_semantic() -> anyhow::Result<()> {
     let _pinecone = pc::PineconeLocal::start()?;
     pc::wait_ready().await?;
@@ -320,6 +324,7 @@ async fn pre_seeded_vector_short_circuits_with_hit_semantic() -> anyhow::Result<
 }
 
 #[pdk_test]
+#[ignore = "needs a real Pinecone Local on the host reachable as host.docker.internal (Docker Desktop only); run locally with `-- --ignored`"]
 async fn exact_cache_round_trip_with_real_pinecone() -> anyhow::Result<()> {
     // Exercises the full integration: exactCaching=true, real Pinecone
     // Local as the semantic backend, identical second request must hit

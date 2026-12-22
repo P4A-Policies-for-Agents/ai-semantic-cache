@@ -3,8 +3,8 @@
 //
 // Integration tests for the optional cache gate (LLM-judged cache-write
 // gate). The judge is an httpmock endpoint at `backend:80/v1/decisions`.
-// The vector store is a real Qdrant OSS container (Docker Desktop), as in
-// `qdrant_local.rs`; the embedder and upstream are httpmock.
+// The vector store, embedder and upstream are all httpmock, so the test needs
+// no service on the host (a real Qdrant is covered by `qdrant_local.rs`).
 //
 // Two APIs share one Flex + one httpmock backend; they differ only in
 // `cacheGate.onGateError`:
@@ -13,10 +13,11 @@
 //
 // All cases exercise the MISS path (empty Qdrant search), so they do not
 // depend on the semantic-hit path. Every case uses a distinct model, and the
-// upsert is observed by counting Qdrant points filtered on that model.
+// upsert is observed as the hit count of a mock that matches that model.
 //
 // What each case observes:
-//   - vector-store upsert: Qdrant `points/count` filtered by model.
+//   - vector-store upsert: the httpmock `PUT /collections/<name>/points` hit
+//     count.
 //   - exact-cache write: a second identical request. If the exact cache was
 //     written it is served as `X-Cache: hit-exact`; if the write was gated
 //     off it is another `X-Cache: miss`.
@@ -29,7 +30,6 @@
 #[allow(dead_code)]
 mod common;
 
-use common::qdrant_local as qd;
 use common::*;
 use httpmock::{Mock, MockServer};
 use pdk_test::services::flex::{ApiConfig, Flex, FlexConfig, PolicyConfig};
@@ -51,10 +51,6 @@ const STALL: Duration = Duration::from_millis(4000);
 const SETTLE: Duration = Duration::from_millis(2500);
 
 struct TestSetup {
-    // Held to keep the Qdrant container handle alive. The struct lives in a
-    // process-wide static (`TEST_SETUP`) and is never dropped, so the
-    // container is not reclaimed by this handle during the run.
-    _qdrant: qd::QdrantLocal,
     skip_url: String,
     write_url: String,
     mock_server: MockServer,
@@ -84,7 +80,7 @@ fn policy(namespace: &str, on_gate_error: &str) -> PolicyConfig {
                 "timeoutMs": 5000
             },
             "vectordb": {
-                "baseUrl": qd::BASE_URL_FOR_FLEX,
+                "baseUrl": "http://backend:80",
                 "collection": COLLECTION,
                 "timeoutMs": 5000
             },
@@ -115,10 +111,6 @@ async fn setup_test() -> anyhow::Result<&'static TestSetup> {
     if let Some(setup) = TEST_SETUP.get() {
         return Ok(setup);
     }
-
-    let qdrant = qd::QdrantLocal::start()?;
-    qd::wait_ready().await?;
-    qd::create_collection(COLLECTION, DIMENSION).await?;
 
     let httpmock_config = HttpMockConfig::builder()
         .port(80)
@@ -165,7 +157,6 @@ async fn setup_test() -> anyhow::Result<&'static TestSetup> {
     std::mem::forget(composite);
 
     let setup = TestSetup {
-        _qdrant: qdrant,
         skip_url,
         write_url,
         mock_server,
@@ -186,33 +177,10 @@ fn chat_request(model: &str, prompt: &str) -> String {
 }
 
 /// Mocks every dependency of the miss path except the judge. Returns the
-/// upstream mock; the vector upsert is observed on Qdrant itself.
+/// vector-store upsert mock and the upstream mock.
 struct MissMocks<'a> {
-    model: String,
+    upsert: Mock<'a>,
     upstream: Mock<'a>,
-}
-
-/// Number of points in the test collection written for `model`.
-async fn count_model_points(model: &str) -> anyhow::Result<usize> {
-    let url = format!(
-        "{}/collections/{COLLECTION}/points/count",
-        qd::BASE_URL_FOR_HOST
-    );
-    let body = json!({
-        "exact": true,
-        "filter": {"must": [{"key": "model", "match": {"value": model}}]}
-    });
-    let resp = reqwest::Client::new()
-        .post(&url)
-        .json(&body)
-        .send()
-        .await?
-        .error_for_status()?;
-    let v: serde_json::Value = resp.json().await?;
-    let count = v["result"]["count"]
-        .as_u64()
-        .ok_or_else(|| anyhow::anyhow!("qdrant count response missing result.count: {v}"))?;
-    Ok(count as usize)
 }
 
 async fn mock_miss_path<'a>(server: &'a MockServer, model: &str, prompt: &str) -> MissMocks<'a> {
@@ -234,6 +202,26 @@ async fn mock_miss_path<'a>(server: &'a MockServer, model: &str, prompt: &str) -
                 );
         })
         .await;
+    server
+        .mock_async(|when, then| {
+            when.method("POST")
+                .path(format!("/collections/{COLLECTION}/points/search"))
+                .body_contains(format!("\"value\":\"{model}\""));
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(json!({"result": [], "status": "ok"}).to_string());
+        })
+        .await;
+    let upsert = server
+        .mock_async(|when, then| {
+            when.method("PUT")
+                .path(format!("/collections/{COLLECTION}/points"))
+                .body_contains(format!("\"model\":\"{model}\""));
+            then.status(200)
+                .header("Content-Type", "application/json")
+                .body(json!({"result": {"status": "completed"}, "status": "ok"}).to_string());
+        })
+        .await;
     let upstream = server
         .mock_async(|when, then| {
             when.method("POST")
@@ -251,10 +239,7 @@ async fn mock_miss_path<'a>(server: &'a MockServer, model: &str, prompt: &str) -
                 );
         })
         .await;
-    MissMocks {
-        model: model.to_string(),
-        upstream,
-    }
+    MissMocks { upsert, upstream }
 }
 
 /// Judge answers: one probability per configured question.
@@ -309,18 +294,17 @@ fn x_cache(resp: &reqwest::Response) -> String {
         .to_string()
 }
 
-/// Poll until Qdrant holds at least `want` points for `model` (best-effort
-/// async upsert).
-async fn eventually_points(model: &str, want: usize) -> anyhow::Result<usize> {
-    let mut n = count_model_points(model).await?;
+/// Poll until `mock` has at least `want` hits (best-effort async upsert).
+async fn eventually_hits(mock: &Mock<'_>, want: usize) -> usize {
+    let mut hits = mock.hits_async().await;
     for _ in 0..40 {
-        if n >= want {
-            return Ok(n);
+        if hits >= want {
+            return hits;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
-        n = count_model_points(model).await?;
+        hits = mock.hits_async().await;
     }
-    Ok(n)
+    hits
 }
 
 /// Asserts that no write of either kind happened for a response that the
@@ -333,11 +317,7 @@ async fn assert_no_writes(
     m: &MissMocks<'_>,
 ) -> anyhow::Result<()> {
     tokio::time::sleep(SETTLE).await;
-    assert_eq!(
-        count_model_points(&m.model).await?,
-        0,
-        "no vector upsert expected"
-    );
+    m.upsert.assert_hits_async(0).await;
 
     let second = post_chat(base_url, model, prompt).await?;
     assert_eq!(second.status(), 200);
@@ -347,11 +327,7 @@ async fn assert_no_writes(
         "exact cache must not have been written: second request must miss"
     );
     tokio::time::sleep(SETTLE).await;
-    assert_eq!(
-        count_model_points(&m.model).await?,
-        0,
-        "no vector upsert expected after the second request either"
-    );
+    m.upsert.assert_hits_async(0).await;
     Ok(())
 }
 
@@ -363,7 +339,7 @@ async fn assert_both_writes(
     prompt: &str,
     m: &MissMocks<'_>,
 ) -> anyhow::Result<()> {
-    let upserts = eventually_points(&m.model, 1).await?;
+    let upserts = eventually_hits(&m.upsert, 1).await;
     assert_eq!(upserts, 1, "expected exactly one vector upsert");
 
     let second = post_chat(base_url, model, prompt).await?;
