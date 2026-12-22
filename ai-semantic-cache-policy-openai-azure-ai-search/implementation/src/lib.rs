@@ -9,8 +9,8 @@
 //! - `PdkAzureAiSearchStore`: PDK-flavored `VectorStore` impl targeting
 //!   the Azure AI Search REST API
 //!   (`POST /indexes/<name>/docs/index?api-version=…` for upsert/delete,
-//!    `POST /indexes/<name>/docs/search?api-version=…` for vector search,
-//!    `GET /indexes/<name>/docs/<id>?api-version=…` for exact lookup).
+//!   `POST /indexes/<name>/docs/search?api-version=…` for vector search,
+//!   `GET /indexes/<name>/docs/<id>?api-version=…` for exact lookup).
 //! - `#[entrypoint]` that wires the generated `Config` into
 //!   `driver::run`.
 
@@ -20,8 +20,7 @@ mod generated;
 mod tests;
 
 use crate::generated::config::{
-    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder,
-    VectordbConfig as GenStore,
+    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder, VectordbConfig as GenStore,
 };
 use ai_semantic_cache_core::{
     driver::{self, DriverConfig, GateSetup},
@@ -154,7 +153,9 @@ fn build_embedder_factory(emb: GenEmbedder) -> driver::EmbedderFactory {
             emb.base_url.clone(),
             emb.model.clone(),
             emb.api_key.clone(),
-            emb.auth_header.clone().unwrap_or_else(|| "Authorization".into()),
+            emb.auth_header
+                .clone()
+                .unwrap_or_else(|| "Authorization".into()),
             emb.auth_scheme.clone().unwrap_or_else(|| "Bearer".into()),
             emb.dimension as usize,
             emb.timeout_ms.unwrap_or(5000) as u64,
@@ -210,7 +211,7 @@ impl PdkAzureAiSearchStore {
             .unwrap_or(DEFAULT_API_VERSION)
     }
 
-    fn auth_headers<'a>(&'a self) -> Vec<(&'a str, &'a str)> {
+    fn auth_headers(&self) -> Vec<(&str, &str)> {
         vec![
             ("content-type", "application/json"),
             ("api-key", self.cfg.api_key.as_str()),
@@ -232,8 +233,7 @@ impl PdkAzureAiSearchStore {
         // component separator since none of namespace/model/prompt_sha
         // are guaranteed to be Azure-key-safe by themselves; replace any
         // ":" that may have leaked in from operator-supplied namespace.
-        format!("{}_{}_{}", key.namespace, key.model, key.prompt_sha)
-            .replace(':', "_")
+        format!("{}_{}_{}", key.namespace, key.model, key.prompt_sha).replace(':', "_")
     }
 
     async fn json_post(
@@ -266,8 +266,7 @@ impl PdkAzureAiSearchStore {
         if resp.body().is_empty() {
             return Ok(serde_json::Value::Null);
         }
-        serde_json::from_slice(resp.body())
-            .map_err(|e| StoreError::Malformed(e.to_string()))
+        serde_json::from_slice(resp.body()).map_err(|e| StoreError::Malformed(e.to_string()))
     }
 }
 
@@ -284,8 +283,8 @@ impl VectorStore for PdkAzureAiSearchStore {
         payload: &CachedPayload,
         _ttl: Duration,
     ) -> Result<(), StoreError> {
-        let payload_json = serde_json::to_string(payload)
-            .map_err(|e| StoreError::Malformed(e.to_string()))?;
+        let payload_json =
+            serde_json::to_string(payload).map_err(|e| StoreError::Malformed(e.to_string()))?;
         let id = Self::doc_id(key);
         let vfield = self.vector_field();
         let mut doc = serde_json::Map::new();
@@ -298,17 +297,16 @@ impl VectorStore for PdkAzureAiSearchStore {
             "namespace".into(),
             serde_json::Value::String(key.namespace.clone()),
         );
-        doc.insert(
-            "model".into(),
-            serde_json::Value::String(key.model.clone()),
-        );
+        doc.insert("model".into(), serde_json::Value::String(key.model.clone()));
         doc.insert(
             "prompt_sha".into(),
             serde_json::Value::String(key.prompt_sha.clone()),
         );
         doc.insert("cached".into(), serde_json::Value::String(payload_json));
-        let vec_json: Vec<serde_json::Value> =
-            vector.iter().map(|f| serde_json::json!(*f as f64)).collect();
+        let vec_json: Vec<serde_json::Value> = vector
+            .iter()
+            .map(|f| serde_json::json!(*f as f64))
+            .collect();
         doc.insert(vfield.to_string(), serde_json::Value::Array(vec_json));
         let body = serde_json::json!({ "value": [doc] });
         let path = format!("/docs/index?api-version={}", self.api_version());
@@ -384,7 +382,11 @@ impl VectorStore for PdkAzureAiSearchStore {
                 model: mdl,
                 prompt_sha: sha,
             };
-            out.push(Match { key, score, payload });
+            out.push(Match {
+                key,
+                score,
+                payload,
+            });
         }
         Ok(out)
     }
@@ -425,8 +427,8 @@ impl VectorStore for PdkAzureAiSearchStore {
         let Some(cached_json) = cached_json else {
             return Ok(None);
         };
-        let p: CachedPayload = serde_json::from_str(cached_json)
-            .map_err(|e| StoreError::Malformed(e.to_string()))?;
+        let p: CachedPayload =
+            serde_json::from_str(cached_json).map_err(|e| StoreError::Malformed(e.to_string()))?;
         Ok(Some(p))
     }
 

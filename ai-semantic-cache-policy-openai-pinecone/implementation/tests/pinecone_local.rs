@@ -100,28 +100,38 @@ async fn miss_then_pinecone_records_upsert() -> anyhow::Result<()> {
 
     mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2, 0.3]}],
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
     mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "id": "chatcmpl-real",
-                    "choices": [{"message": {"content": "fresh"}}],
-                    "usage": {"total_tokens": 9}
-                }).to_string());
+                .body(
+                    json!({
+                        "id": "chatcmpl-real",
+                        "choices": [{"message": {"content": "fresh"}}],
+                        "usage": {"total_tokens": 9}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
@@ -131,10 +141,13 @@ async fn miss_then_pinecone_records_upsert() -> anyhow::Result<()> {
     let resp = reqwest::Client::new()
         .post(format!("{api_url}/v1/chat/completions"))
         .header("Content-Type", "application/json")
-        .body(json!({
-            "model": "gpt-4o-mini",
-            "messages": [{"role": "user", "content": prompt}]
-        }).to_string())
+        .body(
+            json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": prompt}]
+            })
+            .to_string(),
+        )
         .send()
         .await?;
     assert_eq!(resp.status(), 200);
@@ -154,7 +167,10 @@ async fn miss_then_pinecone_records_upsert() -> anyhow::Result<()> {
         }
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
-    assert!(count >= 1, "expected at least one vector upserted, got {count}");
+    assert!(
+        count >= 1,
+        "expected at least one vector upserted, got {count}"
+    );
 
     drop(composite);
     Ok(())
@@ -245,37 +261,52 @@ async fn pre_seeded_vector_short_circuits_with_hit_semantic() -> anyhow::Result<
 
     mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [0.4, 0.5, 0.6]}],
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.4, 0.5, 0.6]}],
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
     let upstream_must_not_fire = mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
-            then.status(500).body("upstream should not be called on semantic hit");
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
+            then.status(500)
+                .body("upstream should not be called on semantic hit");
         })
         .await;
 
     let resp = reqwest::Client::new()
         .post(format!("{api_url}/v1/chat/completions"))
         .header("Content-Type", "application/json")
-        .body(json!({
-            "model": "gpt-4o-mini",
-            "messages": [{"role": "user", "content": prompt}]
-        }).to_string())
+        .body(
+            json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": prompt}]
+            })
+            .to_string(),
+        )
         .send()
         .await?;
 
     assert_eq!(resp.status(), 200);
-    let cache = resp.headers().get("X-Cache").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let cache = resp
+        .headers()
+        .get("X-Cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     assert!(
         cache.starts_with("hit-semantic"),
         "expected hit-semantic*, got {cache}"
@@ -361,28 +392,38 @@ async fn exact_cache_round_trip_with_real_pinecone() -> anyhow::Result<()> {
 
     let embedder_mock = mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [0.7, 0.8, 0.9]}],
-                    "usage": {"prompt_tokens": 1, "total_tokens": 1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [0.7, 0.8, 0.9]}],
+                        "usage": {"prompt_tokens": 1, "total_tokens": 1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
     mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "id": "chatcmpl-rt",
-                    "choices": [{"message": {"content": "round-trip"}}],
-                    "usage": {"total_tokens": 11}
-                }).to_string());
+                .body(
+                    json!({
+                        "id": "chatcmpl-rt",
+                        "choices": [{"message": {"content": "round-trip"}}],
+                        "usage": {"total_tokens": 11}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
@@ -404,10 +445,7 @@ async fn exact_cache_round_trip_with_real_pinecone() -> anyhow::Result<()> {
         .await?;
     assert_eq!(first.status(), 200);
     assert_eq!(
-        first
-            .headers()
-            .get("X-Cache")
-            .and_then(|v| v.to_str().ok()),
+        first.headers().get("X-Cache").and_then(|v| v.to_str().ok()),
         Some("miss")
     );
     let embedder_hits_after_first = embedder_mock.hits_async().await;

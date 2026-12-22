@@ -23,7 +23,9 @@ struct TestSetup {
 
 impl std::fmt::Debug for TestSetup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TestSetup").field("api_url", &self.api_url).finish()
+        f.debug_struct("TestSetup")
+            .field("api_url", &self.api_url)
+            .finish()
     }
 }
 
@@ -92,7 +94,10 @@ async fn setup_test() -> anyhow::Result<&'static TestSetup> {
     let mock_server = MockServer::connect_async(backend.socket()).await;
     std::mem::forget(composite);
 
-    let setup = TestSetup { api_url, mock_server };
+    let setup = TestSetup {
+        api_url,
+        mock_server,
+    };
     TEST_SETUP.set(setup).expect("once");
     Ok(TEST_SETUP.get().unwrap())
 }
@@ -107,12 +112,15 @@ async fn fail_closed_on_store_error() -> anyhow::Result<()> {
             when.method("POST").path("/v1/embeddings");
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "object": "list",
-                    "model": "text-embedding-3-small",
-                    "data": [{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]}],
-                    "usage": {"prompt_tokens":1,"total_tokens":1}
-                }).to_string());
+                .body(
+                    json!({
+                        "object": "list",
+                        "model": "text-embedding-3-small",
+                        "data": [{"object":"embedding","index":0,"embedding":[0.1,0.2,0.3]}],
+                        "usage": {"prompt_tokens":1,"total_tokens":1}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
@@ -137,14 +145,21 @@ async fn fail_closed_on_store_error() -> anyhow::Result<()> {
     let resp = client
         .post(&url)
         .header("Content-Type", "application/json")
-        .body(json!({
-            "model": "gpt-4o-mini",
-            "messages": [{"role":"user","content":"fail closed me"}]
-        }).to_string())
+        .body(
+            json!({
+                "model": "gpt-4o-mini",
+                "messages": [{"role":"user","content":"fail closed me"}]
+            })
+            .to_string(),
+        )
         .send()
         .await?;
 
-    assert_eq!(resp.status(), 503, "fail_closed must surface 503 on store error");
+    assert_eq!(
+        resp.status(),
+        503,
+        "fail_closed must surface 503 on store error"
+    );
     upstream_must_not_fire.assert_hits_async(0).await;
     Ok(())
 }

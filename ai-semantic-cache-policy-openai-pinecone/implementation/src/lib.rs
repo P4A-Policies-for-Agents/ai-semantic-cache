@@ -18,8 +18,7 @@ mod generated;
 mod tests;
 
 use crate::generated::config::{
-    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder,
-    VectordbConfig as GenStore,
+    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder, VectordbConfig as GenStore,
 };
 use ai_semantic_cache_core::{
     driver::{self, DriverConfig, GateSetup},
@@ -59,7 +58,12 @@ async fn configure(
     driver::reject_service_path_with_suffix(
         "vectordb.indexHost",
         cfg.vectordb.index_host.uri().path(),
-        &["/query", "/vectors/upsert", "/vectors/fetch", "/vectors/delete"],
+        &[
+            "/query",
+            "/vectors/upsert",
+            "/vectors/fetch",
+            "/vectors/delete",
+        ],
     )?;
     if let Some(g) = cfg.cache_gate.as_ref() {
         driver::reject_service_path_with_suffix(
@@ -152,7 +156,9 @@ fn build_embedder_factory(emb: GenEmbedder) -> driver::EmbedderFactory {
             emb.base_url.clone(),
             emb.model.clone(),
             emb.api_key.clone(),
-            emb.auth_header.clone().unwrap_or_else(|| "Authorization".into()),
+            emb.auth_header
+                .clone()
+                .unwrap_or_else(|| "Authorization".into()),
             emb.auth_scheme.clone().unwrap_or_else(|| "Bearer".into()),
             emb.dimension as usize,
             emb.timeout_ms.unwrap_or(5000) as u64,
@@ -228,8 +234,7 @@ impl PdkPineconeStore {
         if resp.body().is_empty() {
             return Ok(serde_json::Value::Null);
         }
-        serde_json::from_slice(resp.body())
-            .map_err(|e| StoreError::Malformed(e.to_string()))
+        serde_json::from_slice(resp.body()).map_err(|e| StoreError::Malformed(e.to_string()))
     }
 }
 
@@ -245,8 +250,8 @@ impl VectorStore for PdkPineconeStore {
         payload: &CachedPayload,
         _ttl: Duration,
     ) -> Result<(), StoreError> {
-        let payload_json = serde_json::to_string(payload)
-            .map_err(|e| StoreError::Malformed(e.to_string()))?;
+        let payload_json =
+            serde_json::to_string(payload).map_err(|e| StoreError::Malformed(e.to_string()))?;
         let id = key.as_redis_key(); // re-use the deterministic composite id
         let body = serde_json::json!({
             "vectors": [{
@@ -288,7 +293,11 @@ impl VectorStore for PdkPineconeStore {
             .unwrap_or_default();
         let mut out = Vec::with_capacity(matches.len());
         for m in matches {
-            let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = m
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let score = m
                 .get("score")
                 .and_then(|v| v.as_f64())
@@ -298,7 +307,9 @@ impl VectorStore for PdkPineconeStore {
                 .get("metadata")
                 .and_then(|md| md.get("payload"))
                 .and_then(|p| p.as_str());
-            let Some(payload_json) = payload_json else { continue };
+            let Some(payload_json) = payload_json else {
+                continue;
+            };
             let payload: CachedPayload = match serde_json::from_str(payload_json) {
                 Ok(p) => p,
                 Err(_) => continue,
@@ -314,7 +325,11 @@ impl VectorStore for PdkPineconeStore {
                 model: mdl,
                 prompt_sha: sha,
             };
-            out.push(Match { key, score, payload });
+            out.push(Match {
+                key,
+                score,
+                payload,
+            });
         }
         Ok(out)
     }
@@ -360,8 +375,8 @@ impl VectorStore for PdkPineconeStore {
         let Some(payload_json) = payload_json else {
             return Ok(None);
         };
-        let p: CachedPayload = serde_json::from_str(payload_json)
-            .map_err(|e| StoreError::Malformed(e.to_string()))?;
+        let p: CachedPayload =
+            serde_json::from_str(payload_json).map_err(|e| StoreError::Malformed(e.to_string()))?;
         Ok(Some(p))
     }
 

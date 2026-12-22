@@ -158,5 +158,7 @@ pub async fn count_vectors() -> anyhow::Result<usize> {
         .send()
         .await?;
     let v: serde_json::Value = resp.json().await?;
-    Ok(v.get("totalVectorCount").and_then(|n| n.as_u64()).unwrap_or(0) as usize)
+    Ok(v.get("totalVectorCount")
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0) as usize)
 }

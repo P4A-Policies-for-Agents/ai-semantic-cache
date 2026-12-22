@@ -25,6 +25,16 @@ setup: ## Fetch dependencies
 config-gen: ## Regenerate src/generated/config.rs from ../definition/gcl.yaml
 	@cargo anypoint config-gen --manifest ../definition/gcl.yaml --output ./src/generated/config.rs $(ORG_ARG)
 
+# Local equivalent of `pdk install-policy --path`: copies each asset's main file to
+# <target>/<groupId>/<assetId>/<version>/ for the implementation and the staged definition.
+# usage: $(call install_local,<target dir>)
+define install_local
+	@for d in $(TARGET_DIR)/$(CRATE_NAME)/implementation $(DEFINITION_STAGE); do \
+		dest="$(1)/$$(jq -r '[.groupId,.assetId,.version]|join("/")' $$d/exchange.json)"; \
+		mkdir -p "$$dest" && cp "$$d/$$(jq -r .main $$d/exchange.json)" "$$dest/"; \
+	done
+endef
+
 .PHONY: stage-definition
 stage-definition: ## Build the definition locally and stage it for build-policy (no login needed)
 	@$(MAKE) -C $(DEFINITION_DIR) build
@@ -36,6 +46,7 @@ build: stage-definition ## Build the policy implementation (wasm) against the lo
 	@$(MAKE) config-gen
 	@cargo build --target $(TARGET) --release
 	@HOME=$(LOCAL_HOME) cargo anypoint build-policy --target=$(TARGET_DIR) --wasm=$(TARGET_DIR)/$(CRATE_NAME).wasm $(ORG_ARG) --min-runtime-version=$(MIN_FLEX_VERSION)
+	$(call install_local,$(TARGET_DIR))
 
 # The P4A pipeline publishes the definition as a -dev asset, patches definition_asset_id in
 # Cargo.toml, then runs `make publish`. That path builds against the definition fetched from

@@ -43,7 +43,7 @@ const EXACT_CACHE_KV_NAMESPACE: &str = "ai-semantic-cache:exact";
 /// PDK's `HttpClient.request(...).path(s)` REPLACES the Service URI's
 /// path component; helpers in this family read the Service URI path
 /// and APPEND the per-endpoint suffix to it (so `baseUrl: http://x/v1`
-/// + helper-side `/embeddings` → `/v1/embeddings`). If an operator
+/// plus helper-side `/embeddings` → `/v1/embeddings`). If an operator
 /// puts the *full* URL in the Service (`baseUrl: http://x/v1/embeddings`),
 /// the helper appends its suffix on top and the request goes to the
 /// wrong path. Catch that at startup with a clear error.
@@ -91,7 +91,8 @@ pub struct DriverConfig {
 
 impl DriverConfig {
     fn engine_config(&self) -> Result<EngineConfig> {
-        let threshold = Threshold::new(self.similarity_threshold).map_err(|e| anyhow::anyhow!(e))?;
+        let threshold =
+            Threshold::new(self.similarity_threshold).map_err(|e| anyhow::anyhow!(e))?;
         let failure_mode = match self.failure_mode.as_str() {
             "fail_open" => FailureMode::FailOpen,
             "fail_closed" => FailureMode::FailClosed,
@@ -157,7 +158,9 @@ pub async fn run(
 
     let exact_kv = if cfg.exact_caching {
         let ttl_ms = (cfg.ttl_seconds as u32).saturating_mul(1000);
-        Some(Rc::new(store_builder.remote(EXACT_CACHE_KV_NAMESPACE, ttl_ms)))
+        Some(Rc::new(
+            store_builder.remote(EXACT_CACHE_KV_NAMESPACE, ttl_ms),
+        ))
     } else {
         None
     };
@@ -322,12 +325,8 @@ async fn response_filter(
     // any future RequestDecision variant a compiler error rather than
     // a silent miss-by-default.
     let (event, key_prefix) = match &decision {
-        RequestDecision::Forward { key, .. } => {
-            (CacheEvent::Miss, key.correlation_prefix())
-        }
-        RequestDecision::ForwardNoWrite { event } => {
-            (*event, body_sha_prefix(&request_body))
-        }
+        RequestDecision::Forward { key, .. } => (CacheEvent::Miss, key.correlation_prefix()),
+        RequestDecision::ForwardNoWrite { event } => (*event, body_sha_prefix(&request_body)),
         RequestDecision::ShortCircuit { .. } | RequestDecision::FailClosed { .. } => {
             unreachable!("ShortCircuit/FailClosed are Flow::Break-d in request_filter")
         }
@@ -354,11 +353,8 @@ async fn response_filter(
     // bypasses, or skips), before BOTH the exact and the semantic write.
     if allow_write {
         if let Some(gate) = cfg.gate.as_ref() {
-            let judge = PdkOpenAIDecisionsGate::new(
-                gate.service.clone(),
-                gate.cfg.clone(),
-                http.clone(),
-            );
+            let judge =
+                PdkOpenAIDecisionsGate::new(gate.service.clone(), gate.cfg.clone(), http.clone());
             let verdict = match judge_prompt(&extractor, &request_body) {
                 Some(prompt) => {
                     let response_text = String::from_utf8_lossy(&upstream_body);
@@ -401,7 +397,13 @@ async fn response_filter(
             extractor,
         };
         if let Err(e) = engine
-            .on_response(&decision, upstream_status, &upstream_headers, &upstream_body, usage)
+            .on_response(
+                &decision,
+                upstream_status,
+                &upstream_headers,
+                &upstream_body,
+                usage,
+            )
             .await
         {
             logger::warn!("[{}] semantic cache write failed: {}", cfg.policy_name, e);
@@ -434,11 +436,23 @@ fn write_allowed(verdict: &Verdict, on_error: OnGateError) -> bool {
 /// prompt, the response, the API key, the cache key, or error text.
 fn log_gate_skip_line(policy_name: &str, verdict: &Verdict) -> String {
     let mut obj = serde_json::Map::new();
-    obj.insert("policy".into(), serde_json::Value::String(policy_name.to_string()));
-    obj.insert("event".into(), serde_json::Value::String("gate-skip".to_string()));
+    obj.insert(
+        "policy".into(),
+        serde_json::Value::String(policy_name.to_string()),
+    );
+    obj.insert(
+        "event".into(),
+        serde_json::Value::String("gate-skip".to_string()),
+    );
     match verdict {
-        Verdict::Veto { question, probability } => {
-            obj.insert("question".into(), serde_json::Value::String(question.clone()));
+        Verdict::Veto {
+            question,
+            probability,
+        } => {
+            obj.insert(
+                "question".into(),
+                serde_json::Value::String(question.clone()),
+            );
             obj.insert(
                 "probability".into(),
                 serde_json::Number::from_f64(*probability as f64)
@@ -447,7 +461,10 @@ fn log_gate_skip_line(policy_name: &str, verdict: &Verdict) -> String {
             );
         }
         Verdict::Error(_) => {
-            obj.insert("reason".into(), serde_json::Value::String("judge-error".to_string()));
+            obj.insert(
+                "reason".into(),
+                serde_json::Value::String("judge-error".to_string()),
+            );
         }
         Verdict::Cache => {}
     }
@@ -695,7 +712,10 @@ mod tests {
 
     #[test]
     fn write_allowed_veto_is_false() {
-        let v = Verdict::Veto { question: "q".into(), probability: 0.9 };
+        let v = Verdict::Veto {
+            question: "q".into(),
+            probability: 0.9,
+        };
         assert!(!write_allowed(&v, OnGateError::SkipWrite));
         assert!(!write_allowed(&v, OnGateError::Write));
     }
@@ -709,7 +729,10 @@ mod tests {
 
     #[test]
     fn gate_skip_line_for_veto_has_question_and_probability_only() {
-        let v = Verdict::Veto { question: "time_sensitive".into(), probability: 0.75 };
+        let v = Verdict::Veto {
+            question: "time_sensitive".into(),
+            probability: 0.75,
+        };
         let line = log_gate_skip_line("ai-semantic-cache", &v);
         let json: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(json["policy"], "ai-semantic-cache");
@@ -721,14 +744,22 @@ mod tests {
 
     #[test]
     fn gate_skip_line_for_error_uses_fixed_reason_not_error_text() {
-        let v = Verdict::Error("SENTINEL-PROMPT-TEXT SENTINEL-RESPONSE-TEXT sk-sentinel-key".into());
+        let v =
+            Verdict::Error("SENTINEL-PROMPT-TEXT SENTINEL-RESPONSE-TEXT sk-sentinel-key".into());
         let line = log_gate_skip_line("ai-semantic-cache", &v);
         let json: serde_json::Value = serde_json::from_str(&line).unwrap();
         assert_eq!(json["event"], "gate-skip");
         assert_eq!(json["reason"], "judge-error");
         assert_eq!(json.as_object().unwrap().len(), 3);
-        for forbidden in ["SENTINEL-PROMPT-TEXT", "SENTINEL-RESPONSE-TEXT", "sk-sentinel-key"] {
-            assert!(!line.contains(forbidden), "log line leaked {forbidden}: {line}");
+        for forbidden in [
+            "SENTINEL-PROMPT-TEXT",
+            "SENTINEL-RESPONSE-TEXT",
+            "sk-sentinel-key",
+        ] {
+            assert!(
+                !line.contains(forbidden),
+                "log line leaked {forbidden}: {line}"
+            );
         }
     }
 

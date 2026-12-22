@@ -9,9 +9,9 @@
 //! - `PdkQdrantStore`: PDK-flavored `VectorStore` impl targeting the
 //!   Qdrant REST API
 //!   (`PUT /collections/<name>/points`,
-//!    `POST /collections/<name>/points/search` with payload filter,
-//!    `POST /collections/<name>/points` for fetch,
-//!    `POST /collections/<name>/points/delete`).
+//!   `POST /collections/<name>/points/search` with payload filter,
+//!   `POST /collections/<name>/points` for fetch,
+//!   `POST /collections/<name>/points/delete`).
 //! - `#[entrypoint]` that wires the generated `Config` into
 //!   `driver::run`.
 
@@ -21,8 +21,7 @@ mod generated;
 mod tests;
 
 use crate::generated::config::{
-    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder,
-    VectordbConfig as GenStore,
+    CacheGateConfig as GenGate, Config, EmbedderConfig as GenEmbedder, VectordbConfig as GenStore,
 };
 use ai_semantic_cache_core::{
     driver::{self, DriverConfig, GateSetup},
@@ -154,7 +153,9 @@ fn build_embedder_factory(emb: GenEmbedder) -> driver::EmbedderFactory {
             emb.base_url.clone(),
             emb.model.clone(),
             emb.api_key.clone(),
-            emb.auth_header.clone().unwrap_or_else(|| "Authorization".into()),
+            emb.auth_header
+                .clone()
+                .unwrap_or_else(|| "Authorization".into()),
             emb.auth_scheme.clone().unwrap_or_else(|| "Bearer".into()),
             emb.dimension as usize,
             emb.timeout_ms.unwrap_or(5000) as u64,
@@ -198,7 +199,7 @@ impl PdkQdrantStore {
         Duration::from_millis(self.cfg.timeout_ms.unwrap_or(5000) as u64)
     }
 
-    fn auth_headers<'a>(&'a self) -> Vec<(&'a str, &'a str)> {
+    fn auth_headers(&self) -> Vec<(&str, &str)> {
         let mut h = vec![("content-type", "application/json")];
         if let Some(k) = self.cfg.api_key.as_deref() {
             h.push(("api-key", k));
@@ -294,8 +295,7 @@ impl PdkQdrantStore {
         if resp.body().is_empty() {
             return Ok(serde_json::Value::Null);
         }
-        serde_json::from_slice(resp.body())
-            .map_err(|e| StoreError::Malformed(e.to_string()))
+        serde_json::from_slice(resp.body()).map_err(|e| StoreError::Malformed(e.to_string()))
     }
 }
 
@@ -311,8 +311,8 @@ impl VectorStore for PdkQdrantStore {
         payload: &CachedPayload,
         _ttl: Duration,
     ) -> Result<(), StoreError> {
-        let payload_json = serde_json::to_string(payload)
-            .map_err(|e| StoreError::Malformed(e.to_string()))?;
+        let payload_json =
+            serde_json::to_string(payload).map_err(|e| StoreError::Malformed(e.to_string()))?;
         let id = Self::point_id(key);
         let body = serde_json::json!({
             "points": [{
@@ -326,7 +326,8 @@ impl VectorStore for PdkQdrantStore {
                 }
             }]
         });
-        self.json_call("PUT", "/points?wait=true", Some(body)).await?;
+        self.json_call("PUT", "/points?wait=true", Some(body))
+            .await?;
         Ok(())
     }
 
@@ -425,15 +426,16 @@ impl VectorStore for PdkQdrantStore {
         let Some(cached_json) = cached_json else {
             return Ok(None);
         };
-        let p: CachedPayload = serde_json::from_str(cached_json)
-            .map_err(|e| StoreError::Malformed(e.to_string()))?;
+        let p: CachedPayload =
+            serde_json::from_str(cached_json).map_err(|e| StoreError::Malformed(e.to_string()))?;
         Ok(Some(p))
     }
 
     async fn delete(&self, key: &CacheKey) -> Result<(), StoreError> {
         let id = Self::point_id(key);
         let body = serde_json::json!({ "points": [id] });
-        self.json_call("POST", "/points/delete?wait=true", Some(body)).await?;
+        self.json_call("POST", "/points/delete?wait=true", Some(body))
+            .await?;
         Ok(())
     }
 }

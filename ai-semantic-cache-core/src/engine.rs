@@ -63,11 +63,17 @@ pub struct Engine {
 #[derive(Debug)]
 pub enum RequestDecision {
     /// Forward upstream; on response, possibly write the entry.
-    Forward { key: CacheKey, embedding: Option<Vec<f32>> },
+    Forward {
+        key: CacheKey,
+        embedding: Option<Vec<f32>>,
+    },
     /// Forward upstream and do not write back.
     ForwardNoWrite { event: CacheEvent },
     /// Short-circuit with a cached payload.
-    ShortCircuit { response: ReplayResponse, event: CacheEvent },
+    ShortCircuit {
+        response: ReplayResponse,
+        event: CacheEvent,
+    },
     /// Return a 503 immediately (fail_closed terminal error).
     FailClosed { reason: String },
 }
@@ -76,27 +82,48 @@ impl Engine {
     pub async fn on_request(&self, body: &[u8]) -> RequestDecision {
         let parsed: Value = match serde_json::from_slice(body) {
             Ok(v) => v,
-            Err(_) => return RequestDecision::ForwardNoWrite { event: CacheEvent::SkipUnparseable },
+            Err(_) => {
+                return RequestDecision::ForwardNoWrite {
+                    event: CacheEvent::SkipUnparseable,
+                }
+            }
         };
         let extracted = match self.extractor.extract(&parsed) {
             ExtractOutcome::Ok(e) => e,
-            ExtractOutcome::Skip(_) => return RequestDecision::ForwardNoWrite { event: CacheEvent::SkipUnparseable },
+            ExtractOutcome::Skip(_) => {
+                return RequestDecision::ForwardNoWrite {
+                    event: CacheEvent::SkipUnparseable,
+                }
+            }
         };
         if self.config.bypass_on_stream && extracted.stream {
-            return RequestDecision::ForwardNoWrite { event: CacheEvent::BypassStream };
+            return RequestDecision::ForwardNoWrite {
+                event: CacheEvent::BypassStream,
+            };
         }
         let key = CacheKey::new(&self.config.namespace, &extracted.model, &extracted.prompt);
 
         if self.config.exact_caching {
             match self.store.get_exact(&key).await {
                 Ok(Some(payload)) => {
-                    let resp = build_replay(&payload, CacheEvent::HitExact, None, &self.config.namespace, &key.correlation_prefix());
-                    return RequestDecision::ShortCircuit { response: resp, event: CacheEvent::HitExact };
+                    let resp = build_replay(
+                        &payload,
+                        CacheEvent::HitExact,
+                        None,
+                        &self.config.namespace,
+                        &key.correlation_prefix(),
+                    );
+                    return RequestDecision::ShortCircuit {
+                        response: resp,
+                        event: CacheEvent::HitExact,
+                    };
                 }
                 Ok(None) => {}
                 Err(e) => {
                     if self.config.failure_mode == FailureMode::FailClosed {
-                        return RequestDecision::FailClosed { reason: format!("store: {e}") };
+                        return RequestDecision::FailClosed {
+                            reason: format!("store: {e}"),
+                        };
                     }
                     logger::warn!("exact-cache get failed (fail-open): {e}");
                 }
@@ -107,14 +134,22 @@ impl Engine {
             Ok(v) => v,
             Err(e) => {
                 if self.config.failure_mode == FailureMode::FailClosed {
-                    return RequestDecision::FailClosed { reason: format!("embedder: {e}") };
+                    return RequestDecision::FailClosed {
+                        reason: format!("embedder: {e}"),
+                    };
                 }
                 logger::warn!("bypass-error: embedder failed: {e}");
-                return RequestDecision::ForwardNoWrite { event: CacheEvent::BypassError };
+                return RequestDecision::ForwardNoWrite {
+                    event: CacheEvent::BypassError,
+                };
             }
         };
 
-        match self.store.query_topk(&self.config.namespace, &extracted.model, &embedding, 1).await {
+        match self
+            .store
+            .query_topk(&self.config.namespace, &extracted.model, &embedding, 1)
+            .await
+        {
             Ok(matches) => {
                 if let Some(top) = matches.first() {
                     if top.score >= self.config.similarity_threshold.value() {
@@ -125,20 +160,30 @@ impl Engine {
                             &self.config.namespace,
                             &top.key.correlation_prefix(),
                         );
-                        return RequestDecision::ShortCircuit { response: resp, event: CacheEvent::HitSemantic };
+                        return RequestDecision::ShortCircuit {
+                            response: resp,
+                            event: CacheEvent::HitSemantic,
+                        };
                     }
                 }
             }
             Err(e) => {
                 if self.config.failure_mode == FailureMode::FailClosed {
-                    return RequestDecision::FailClosed { reason: format!("store: {e}") };
+                    return RequestDecision::FailClosed {
+                        reason: format!("store: {e}"),
+                    };
                 }
                 logger::warn!("bypass-error: vector query failed: {e}");
-                return RequestDecision::ForwardNoWrite { event: CacheEvent::BypassError };
+                return RequestDecision::ForwardNoWrite {
+                    event: CacheEvent::BypassError,
+                };
             }
         }
 
-        RequestDecision::Forward { key, embedding: Some(embedding) }
+        RequestDecision::Forward {
+            key,
+            embedding: Some(embedding),
+        }
     }
 
     /// Best-effort write of the upstream response back to the store.
@@ -156,10 +201,17 @@ impl Engine {
         usage_total_tokens: Option<u64>,
     ) -> Result<(), StoreError> {
         let (key, embedding) = match decision {
-            RequestDecision::Forward { key, embedding: Some(e) } => (key, e),
+            RequestDecision::Forward {
+                key,
+                embedding: Some(e),
+            } => (key, e),
             _ => return Ok(()),
         };
-        if !self.config.cache_response_status_codes.contains(&upstream_status) {
+        if !self
+            .config
+            .cache_response_status_codes
+            .contains(&upstream_status)
+        {
             return Ok(());
         }
         let payload = CachedPayload {
@@ -172,7 +224,9 @@ impl Engine {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
         };
-        self.store.upsert(key, embedding, &payload, self.config.ttl.as_duration()).await
+        self.store
+            .upsert(key, embedding, &payload, self.config.ttl.as_duration())
+            .await
     }
 }
 
@@ -188,13 +242,22 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    struct FakeEmbedder { fixed: Vec<f32>, fail: bool }
+    struct FakeEmbedder {
+        fixed: Vec<f32>,
+        fail: bool,
+    }
     #[async_trait(?Send)]
     impl Embedder for FakeEmbedder {
         async fn embed(&self, _text: &str) -> Result<Vec<f32>, EmbedError> {
-            if self.fail { Err(EmbedError::Timeout) } else { Ok(self.fixed.clone()) }
+            if self.fail {
+                Err(EmbedError::Timeout)
+            } else {
+                Ok(self.fixed.clone())
+            }
         }
-        fn dimension(&self) -> usize { self.fixed.len() }
+        fn dimension(&self) -> usize {
+            self.fixed.len()
+        }
     }
 
     #[derive(Default)]
@@ -206,17 +269,40 @@ mod tests {
     }
     #[async_trait(?Send)]
     impl VectorStore for FakeStore {
-        async fn upsert(&self, _key: &CacheKey, _v: &[f32], _p: &CachedPayload, _ttl: Duration) -> Result<(), StoreError> {
-            *self.upserts.lock().unwrap() += 1; Ok(())
+        async fn upsert(
+            &self,
+            _key: &CacheKey,
+            _v: &[f32],
+            _p: &CachedPayload,
+            _ttl: Duration,
+        ) -> Result<(), StoreError> {
+            *self.upserts.lock().unwrap() += 1;
+            Ok(())
         }
-        async fn query_topk(&self, ns: &str, model: &str, _v: &[f32], _k: usize) -> Result<Vec<Match>, StoreError> {
-            if self.fail_query { return Err(StoreError::Timeout); }
-            Ok(self.topk.lock().unwrap().get(&(ns.to_string(), model.to_string())).cloned().unwrap_or_default())
+        async fn query_topk(
+            &self,
+            ns: &str,
+            model: &str,
+            _v: &[f32],
+            _k: usize,
+        ) -> Result<Vec<Match>, StoreError> {
+            if self.fail_query {
+                return Err(StoreError::Timeout);
+            }
+            Ok(self
+                .topk
+                .lock()
+                .unwrap()
+                .get(&(ns.to_string(), model.to_string()))
+                .cloned()
+                .unwrap_or_default())
         }
         async fn get_exact(&self, key: &CacheKey) -> Result<Option<CachedPayload>, StoreError> {
             Ok(self.exact.lock().unwrap().get(&key.as_redis_key()).cloned())
         }
-        async fn delete(&self, _key: &CacheKey) -> Result<(), StoreError> { Ok(()) }
+        async fn delete(&self, _key: &CacheKey) -> Result<(), StoreError> {
+            Ok(())
+        }
     }
 
     fn cfg() -> EngineConfig {
@@ -243,19 +329,36 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn miss_returns_forward_with_embedding() {
         let body = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
-        let e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: false }, FakeStore::default());
+        let e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: false,
+            },
+            FakeStore::default(),
+        );
         match e.on_request(body).await {
-            RequestDecision::Forward { embedding: Some(v), .. } => assert_eq!(v.len(), 4),
+            RequestDecision::Forward {
+                embedding: Some(v), ..
+            } => assert_eq!(v.len(), 4),
             other => panic!("expected Forward, got {other:?}"),
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn bypass_on_stream_short_circuits_no_lookup() {
-        let body = br#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
-        let e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: true }, FakeStore::default());
+        let body =
+            br#"{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+        let e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: true,
+            },
+            FakeStore::default(),
+        );
         match e.on_request(body).await {
-            RequestDecision::ForwardNoWrite { event: CacheEvent::BypassStream } => {}
+            RequestDecision::ForwardNoWrite {
+                event: CacheEvent::BypassStream,
+            } => {}
             other => panic!("expected BypassStream, got {other:?}"),
         }
     }
@@ -263,9 +366,17 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn unparseable_body_short_circuits() {
         let body = b"not json";
-        let e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: false }, FakeStore::default());
+        let e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: false,
+            },
+            FakeStore::default(),
+        );
         match e.on_request(body).await {
-            RequestDecision::ForwardNoWrite { event: CacheEvent::SkipUnparseable } => {}
+            RequestDecision::ForwardNoWrite {
+                event: CacheEvent::SkipUnparseable,
+            } => {}
             other => panic!("expected SkipUnparseable, got {other:?}"),
         }
     }
@@ -273,9 +384,17 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn fail_open_on_embedder_error_means_forward_no_write() {
         let body = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
-        let e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: true }, FakeStore::default());
+        let e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: true,
+            },
+            FakeStore::default(),
+        );
         match e.on_request(body).await {
-            RequestDecision::ForwardNoWrite { event: CacheEvent::BypassError } => {}
+            RequestDecision::ForwardNoWrite {
+                event: CacheEvent::BypassError,
+            } => {}
             other => panic!("expected BypassError, got {other:?}"),
         }
     }
@@ -283,7 +402,13 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn fail_closed_on_embedder_error_returns_failclosed() {
         let body = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
-        let mut e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: true }, FakeStore::default());
+        let mut e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: true,
+            },
+            FakeStore::default(),
+        );
         e.config.failure_mode = FailureMode::FailClosed;
         match e.on_request(body).await {
             RequestDecision::FailClosed { .. } => {}
@@ -303,13 +428,28 @@ mod tests {
             vec![Match {
                 key,
                 score: 0.95,
-                payload: CachedPayload { status: 200, headers: vec![], body: b"cached".to_vec(), usage_total_tokens: Some(10), written_at: 0 },
+                payload: CachedPayload {
+                    status: 200,
+                    headers: vec![],
+                    body: b"cached".to_vec(),
+                    usage_total_tokens: Some(10),
+                    written_at: 0,
+                },
             }],
         );
-        let mut e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: false }, FakeStore::default());
+        let mut e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: false,
+            },
+            FakeStore::default(),
+        );
         e.store = Rc::new(store);
         match e.on_request(body).await {
-            RequestDecision::ShortCircuit { event: CacheEvent::HitSemantic, response } => {
+            RequestDecision::ShortCircuit {
+                event: CacheEvent::HitSemantic,
+                response,
+            } => {
                 assert_eq!(response.body, b"cached");
             }
             other => panic!("expected HitSemantic, got {other:?}"),
@@ -321,12 +461,32 @@ mod tests {
         use crate::key::CanonicalPrompt;
         let body = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
         let store = FakeStore::default();
-        let key = CacheKey::new("ns", "gpt-4o", &CanonicalPrompt::from_messages(&[("user","hi")]));
+        let key = CacheKey::new(
+            "ns",
+            "gpt-4o",
+            &CanonicalPrompt::from_messages(&[("user", "hi")]),
+        );
         store.topk.lock().unwrap().insert(
             ("ns".to_string(), "gpt-4o".to_string()),
-            vec![Match { key, score: 0.85, payload: CachedPayload { status: 200, headers: vec![], body: b"old".to_vec(), usage_total_tokens: None, written_at: 0 } }],
+            vec![Match {
+                key,
+                score: 0.85,
+                payload: CachedPayload {
+                    status: 200,
+                    headers: vec![],
+                    body: b"old".to_vec(),
+                    usage_total_tokens: None,
+                    written_at: 0,
+                },
+            }],
         );
-        let mut e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: false }, FakeStore::default());
+        let mut e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: false,
+            },
+            FakeStore::default(),
+        );
         e.store = Rc::new(store);
         match e.on_request(body).await {
             RequestDecision::Forward { .. } => {}
@@ -339,12 +499,34 @@ mod tests {
         use crate::key::CanonicalPrompt;
         let body = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
         let store = FakeStore::default();
-        let key = CacheKey::new("ns", "gpt-4o", &CanonicalPrompt::from_messages(&[("user","hi")]));
-        store.exact.lock().unwrap().insert(key.as_redis_key(), CachedPayload { status: 200, headers: vec![], body: b"x".to_vec(), usage_total_tokens: None, written_at: 0 });
-        let mut e = engine(FakeEmbedder { fixed: vec![0.0; 4], fail: true }, FakeStore::default());
+        let key = CacheKey::new(
+            "ns",
+            "gpt-4o",
+            &CanonicalPrompt::from_messages(&[("user", "hi")]),
+        );
+        store.exact.lock().unwrap().insert(
+            key.as_redis_key(),
+            CachedPayload {
+                status: 200,
+                headers: vec![],
+                body: b"x".to_vec(),
+                usage_total_tokens: None,
+                written_at: 0,
+            },
+        );
+        let mut e = engine(
+            FakeEmbedder {
+                fixed: vec![0.0; 4],
+                fail: true,
+            },
+            FakeStore::default(),
+        );
         e.store = Rc::new(store);
         match e.on_request(body).await {
-            RequestDecision::ShortCircuit { event: CacheEvent::HitExact, .. } => {}
+            RequestDecision::ShortCircuit {
+                event: CacheEvent::HitExact,
+                ..
+            } => {}
             other => panic!("expected HitExact, got {other:?}"),
         }
     }
@@ -353,12 +535,20 @@ mod tests {
     async fn on_response_writes_only_for_allowed_status() {
         let body = br#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}]}"#;
         let store = Rc::new(FakeStore::default());
-        let mut e = engine(FakeEmbedder { fixed: vec![0.1; 4], fail: false }, FakeStore::default());
+        let mut e = engine(
+            FakeEmbedder {
+                fixed: vec![0.1; 4],
+                fail: false,
+            },
+            FakeStore::default(),
+        );
         e.store = store.clone();
         let dec = e.on_request(body).await;
         e.on_response(&dec, 429, &[], b"err", None).await.unwrap();
         assert_eq!(*store.upserts.lock().unwrap(), 0);
-        e.on_response(&dec, 200, &[], b"ok", Some(50)).await.unwrap();
+        e.on_response(&dec, 200, &[], b"ok", Some(50))
+            .await
+            .unwrap();
         assert_eq!(*store.upserts.lock().unwrap(), 1);
     }
 
@@ -377,10 +567,16 @@ mod tests {
         let names: Vec<&str> = out.iter().map(|(k, _)| k.as_str()).collect();
         assert!(names.contains(&"Content-Type"));
         assert!(names.contains(&"X-Request-Id"));
-        assert!(!names.iter().any(|k| k.eq_ignore_ascii_case("authorization")));
+        assert!(!names
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("authorization")));
         assert!(!names.iter().any(|k| k.eq_ignore_ascii_case("set-cookie")));
-        assert!(!names.iter().any(|k| k.eq_ignore_ascii_case("www-authenticate")));
+        assert!(!names
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("www-authenticate")));
         assert!(!names.iter().any(|k| k.eq_ignore_ascii_case("connection")));
-        assert!(!names.iter().any(|k| k.eq_ignore_ascii_case("transfer-encoding")));
+        assert!(!names
+            .iter()
+            .any(|k| k.eq_ignore_ascii_case("transfer-encoding")));
     }
 }

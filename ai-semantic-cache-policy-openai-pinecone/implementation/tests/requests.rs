@@ -19,7 +19,9 @@ struct TestSetup {
 
 impl std::fmt::Debug for TestSetup {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TestSetup").field("api_url", &self.api_url).finish()
+        f.debug_struct("TestSetup")
+            .field("api_url", &self.api_url)
+            .finish()
     }
 }
 
@@ -93,7 +95,10 @@ async fn setup_test() -> anyhow::Result<&'static TestSetup> {
 
     std::mem::forget(composite);
 
-    let setup = TestSetup { api_url, mock_server };
+    let setup = TestSetup {
+        api_url,
+        mock_server,
+    };
     TEST_SETUP
         .set(setup)
         .expect("TEST_SETUP should only be initialized once");
@@ -158,7 +163,9 @@ async fn cache_miss_writes_to_store() -> anyhow::Result<()> {
     setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
                 .body(embedding_response(vec![0.1, 0.2, 0.3]).to_string());
@@ -192,14 +199,19 @@ async fn cache_miss_writes_to_store() -> anyhow::Result<()> {
     let upstream = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({
-                    "id": "chatcmpl-miss",
-                    "choices": [{"message": {"content": "Hello there"}}],
-                    "usage": {"total_tokens": 12}
-                }).to_string());
+                .body(
+                    json!({
+                        "id": "chatcmpl-miss",
+                        "choices": [{"message": {"content": "Hello there"}}],
+                        "usage": {"total_tokens": 12}
+                    })
+                    .to_string(),
+                );
         })
         .await;
 
@@ -242,7 +254,9 @@ async fn semantic_cache_hit_above_threshold() -> anyhow::Result<()> {
     setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
                 .body(embedding_response(vec![0.4, 0.5, 0.6]).to_string());
@@ -278,8 +292,11 @@ async fn semantic_cache_hit_above_threshold() -> anyhow::Result<()> {
     let upstream = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
-            then.status(500).body("upstream should not be called on hit");
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
+            then.status(500)
+                .body("upstream should not be called on hit");
         })
         .await;
 
@@ -326,7 +343,8 @@ async fn cache_miss_below_threshold() -> anyhow::Result<()> {
         })
         .await;
 
-    let cached = cached_payload_json(r#"{"id":"old-cached","choices":[{"message":{"content":"stale"}}]}"#);
+    let cached =
+        cached_payload_json(r#"{"id":"old-cached","choices":[{"message":{"content":"stale"}}]}"#);
     setup
         .mock_server
         .mock_async(|when, then| {
@@ -361,7 +379,11 @@ async fn cache_miss_below_threshold() -> anyhow::Result<()> {
         .await?;
 
     assert_eq!(resp.status(), 200);
-    let cache = resp.headers().get("X-Cache").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let cache = resp
+        .headers()
+        .get("X-Cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     assert_eq!(cache, "miss", "score 0.85 < 0.92, expected miss");
     upstream.assert_async().await;
     Ok(())
@@ -469,7 +491,11 @@ async fn fail_open_on_embedder_5xx() -> anyhow::Result<()> {
         .await?;
 
     assert_eq!(resp.status(), 200);
-    let cache = resp.headers().get("X-Cache").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let cache = resp
+        .headers()
+        .get("X-Cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     assert!(
         cache.starts_with("bypass-error") || cache == "miss",
         "expected bypass-error or miss on embedder failure (fail_open), got {cache}"
@@ -518,7 +544,10 @@ async fn model_in_key_isolates_models() -> anyhow::Result<()> {
                 .body_contains("model isolation prompt");
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({"id":"chatcmpl-3-5","choices":[{"message":{"content":"3.5 reply"}}]}).to_string());
+                .body(
+                    json!({"id":"chatcmpl-3-5","choices":[{"message":{"content":"3.5 reply"}}]})
+                        .to_string(),
+                );
         })
         .await;
 
@@ -579,7 +608,10 @@ async fn namespace_carried_in_pinecone_filter() -> anyhow::Result<()> {
                 .body_contains("namespace check prompt");
             then.status(200)
                 .header("Content-Type", "application/json")
-                .body(json!({"id":"chatcmpl-ns","choices":[{"message":{"content":"ok"}}]}).to_string());
+                .body(
+                    json!({"id":"chatcmpl-ns","choices":[{"message":{"content":"ok"}}]})
+                        .to_string(),
+                );
         })
         .await;
 
@@ -665,7 +697,10 @@ async fn exact_cache_hit_after_miss_warms_kv() -> anyhow::Result<()> {
         .send()
         .await?;
     assert_eq!(first.status(), 200);
-    assert_eq!(first.headers().get("X-Cache").and_then(|v| v.to_str().ok()), Some("miss"));
+    assert_eq!(
+        first.headers().get("X-Cache").and_then(|v| v.to_str().ok()),
+        Some("miss")
+    );
 
     let hits_after_first = embeddings.hits_async().await;
 
@@ -676,8 +711,15 @@ async fn exact_cache_hit_after_miss_warms_kv() -> anyhow::Result<()> {
         .send()
         .await?;
     assert_eq!(second.status(), 200);
-    let cache = second.headers().get("X-Cache").and_then(|v| v.to_str().ok()).unwrap_or("");
-    assert_eq!(cache, "hit-exact", "second identical request should hit exact-cache");
+    let cache = second
+        .headers()
+        .get("X-Cache")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert_eq!(
+        cache, "hit-exact",
+        "second identical request should hit exact-cache"
+    );
 
     let hits_after_second = embeddings.hits_async().await;
     assert_eq!(
@@ -695,7 +737,9 @@ async fn bypass_on_stream() -> anyhow::Result<()> {
     let embeddings = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/embeddings").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/embeddings")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
                 .body(embedding_response(vec![0.0, 0.0, 0.0]).to_string());
@@ -705,7 +749,9 @@ async fn bypass_on_stream() -> anyhow::Result<()> {
     let upstream = setup
         .mock_server
         .mock_async(|when, then| {
-            when.method("POST").path("/v1/chat/completions").body_contains(prompt);
+            when.method("POST")
+                .path("/v1/chat/completions")
+                .body_contains(prompt);
             then.status(200)
                 .header("Content-Type", "application/json")
                 .body(json!({"id": "chatcmpl-stream"}).to_string());

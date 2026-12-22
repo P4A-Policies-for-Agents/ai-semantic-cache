@@ -369,9 +369,16 @@ mod tests {
     #[test]
     fn veto_on_first_firing_question() {
         let qs = vec![q("a", 0.5), q("b", 0.5)];
-        let v = evaluate_answers(&answers(&[("a", 0.1), ("b", 0.9)]), &qs, OnGateError::SkipWrite);
+        let v = evaluate_answers(
+            &answers(&[("a", 0.1), ("b", 0.9)]),
+            &qs,
+            OnGateError::SkipWrite,
+        );
         match v {
-            Verdict::Veto { question, probability } => {
+            Verdict::Veto {
+                question,
+                probability,
+            } => {
                 assert_eq!(question, "b");
                 assert!((probability - 0.9).abs() < 1e-6);
             }
@@ -468,7 +475,11 @@ mod tests {
     fn all_below_threshold_caches() {
         let qs = vec![q("a", 0.5), q("b", 0.5)];
         assert_eq!(
-            evaluate_answers(&answers(&[("a", 0.1), ("b", 0.2)]), &qs, OnGateError::SkipWrite),
+            evaluate_answers(
+                &answers(&[("a", 0.1), ("b", 0.2)]),
+                &qs,
+                OnGateError::SkipWrite
+            ),
             Verdict::Cache
         );
     }
