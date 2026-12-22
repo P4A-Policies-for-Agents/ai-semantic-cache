@@ -10,6 +10,12 @@ DEFINITION_GAV         = $(shell cargo anypoint get-policy-definition-gav $(ORG_
 POLICY_REF_NAME        = $(shell cargo anypoint get-policy-implementation-name)
 DEFINITION_NAMESPACE  := default
 MIN_FLEX_VERSION      := 1.11.0
+DEFINITION_DIR        := ../definition
+# build-policy resolves the policy definition from ~/.exchange. `build` stages the
+# locally built definition under the workspace target/ and overrides HOME for that one call,
+# so a fresh clone builds with no Anypoint login and nothing is written to the real home.
+LOCAL_HOME            := $(CURDIR)/../../target/anypoint-home
+DEFINITION_STAGE       = $(LOCAL_HOME)/.exchange/exchange_modules/$(subst :,/,$(DEFINITION_GAV))
 
 .PHONY: setup
 setup: ## Fetch dependencies
@@ -19,9 +25,28 @@ setup: ## Fetch dependencies
 config-gen: ## Regenerate src/generated/config.rs from ../definition/gcl.yaml
 	@cargo anypoint config-gen --manifest ../definition/gcl.yaml --output ./src/generated/config.rs $(ORG_ARG)
 
+.PHONY: stage-definition
+stage-definition: ## Build the definition locally and stage it for build-policy (no login needed)
+	@$(MAKE) -C $(DEFINITION_DIR) build
+	@rm -rf $(DEFINITION_STAGE) && mkdir -p $(DEFINITION_STAGE)
+	@cp $(DEFINITION_DIR)/target/definition/* $(DEFINITION_DIR)/target/asset/definition.zip $(DEFINITION_STAGE)/
+
 .PHONY: build
-build: ## Build the policy implementation (wasm)
+build: stage-definition ## Build the policy implementation (wasm) against the locally built definition
 	@$(MAKE) config-gen
+	@cargo build --target $(TARGET) --release
+	@HOME=$(LOCAL_HOME) cargo anypoint build-policy --target=$(TARGET_DIR) --wasm=$(TARGET_DIR)/$(CRATE_NAME).wasm $(ORG_ARG) --min-runtime-version=$(MIN_FLEX_VERSION)
+
+# The P4A pipeline publishes the definition as a -dev asset, patches definition_asset_id in
+# Cargo.toml, then runs `make publish`. That path builds against the definition fetched from
+# Exchange by GAV, not the locally staged copy. fetch-asset-files and publish need a login.
+.PHONY: fetch-asset-files
+fetch-asset-files: ## Fetch the published definition from Exchange by GAV and regenerate config.rs
+	@anypoint-cli-v4 pdk fetch-policy --gav=$(DEFINITION_GAV)
+	@cargo anypoint config-gen --output ./src/generated/config.rs $(ORG_ARG)
+
+.PHONY: build-published
+build-published: fetch-asset-files ## Build the policy implementation against the definition fetched by GAV
 	@cargo build --target $(TARGET) --release
 	@cargo anypoint build-policy --target=$(TARGET_DIR) --wasm=$(TARGET_DIR)/$(CRATE_NAME).wasm $(ORG_ARG) --min-runtime-version=$(MIN_FLEX_VERSION)
 
@@ -43,7 +68,7 @@ test-ci: build ## Run integration tests for CI (no anypoint-cli-v4 dependency)
 	@export POLICY_REF_NAME=$(POLICY_REF_NAME); cargo test -- --nocapture --test-threads=1
 
 .PHONY: publish
-publish: build ## Publish a development version
+publish: build-published ## Publish a development version
 	@anypoint-cli-v4 pdk policy-wasm publish --wasm=$(TARGET_DIR)/$(CRATE_NAME).wasm --target=$(TARGET_DIR)/$(CRATE_NAME)/ --dev
 
 .PHONY: publish-local
@@ -51,7 +76,7 @@ publish-local: build ## Publish to local fs
 	@anypoint-cli-v4 pdk policy-wasm publish-local --wasm=$(TARGET_DIR)/$(CRATE_NAME).wasm --target=$(TARGET_DIR)/$(CRATE_NAME)/ --dev
 
 .PHONY: release
-release: build ## Publish a release version
+release: build-published ## Publish a release version
 	@anypoint-cli-v4 pdk policy-wasm publish --wasm=$(TARGET_DIR)/$(CRATE_NAME).wasm --target=$(TARGET_DIR)/$(CRATE_NAME)/
 
 .PHONY: clean
