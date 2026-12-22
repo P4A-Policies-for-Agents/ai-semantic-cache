@@ -202,9 +202,17 @@ async fn count_model_points(model: &str) -> anyhow::Result<usize> {
         "exact": true,
         "filter": {"must": [{"key": "model", "match": {"value": model}}]}
     });
-    let resp = reqwest::Client::new().post(&url).json(&body).send().await?;
+    let resp = reqwest::Client::new()
+        .post(&url)
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?;
     let v: serde_json::Value = resp.json().await?;
-    Ok(v["result"]["count"].as_u64().unwrap_or(0) as usize)
+    let count = v["result"]["count"]
+        .as_u64()
+        .ok_or_else(|| anyhow::anyhow!("qdrant count response missing result.count: {v}"))?;
+    Ok(count as usize)
 }
 
 async fn mock_miss_path<'a>(server: &'a MockServer, model: &str, prompt: &str) -> MissMocks<'a> {

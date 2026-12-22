@@ -145,6 +145,7 @@ spec:
         timeoutMs:
           type: integer
           default: 3000
+          minimum: 1
         maxResponseChars:
           type: integer
           default: 8000
