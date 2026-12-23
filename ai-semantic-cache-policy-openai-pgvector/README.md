@@ -3,7 +3,7 @@
 pgvector variant of the AI Semantic Cache policy family. Caches LLM responses keyed by **semantic similarity of the prompt** at the gateway boundary, using:
 
 - An **OpenAI-compatible embedder** (`POST <baseUrl>/embeddings`).
-- **Postgres with pgvector >= 0.8.0**, reached through **PostgREST** (Supabase or self-hosted), as the semantic similarity store. The policy calls four SQL functions, `semantic_cache_match_v1`, `semantic_cache_upsert_v1`, `semantic_cache_get_exact_v1` and `semantic_cache_delete_v1`, with `POST <vectordb.baseUrl>/rpc/<function>`. It needs no direct database connection and no table privileges.
+- **Postgres with pgvector >= 0.8.0**, reached through **PostgREST** (Supabase or self-hosted), as the semantic similarity store. The SQL setup installs four functions, `semantic_cache_match_v1`, `semantic_cache_upsert_v1`, `semantic_cache_get_exact_v1` and `semantic_cache_delete_v1`, with `POST <vectordb.baseUrl>/rpc/<function>`. At runtime the policy calls `match` and `upsert`; `get_exact` and `delete` implement the store interface and are not on the request path. It needs no direct database connection and no table privileges.
 - **PDK shared KV** (`DataStorageBuilder.remote(...)`) for the byte-identical-prompt **exact-cache fast path**.
 
 Operator runbook: [`docs/how_to.md`](./docs/how_to.md). Start there: the database must be set up, and a gateway JWT minted, before the policy works.

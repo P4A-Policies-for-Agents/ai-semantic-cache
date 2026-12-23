@@ -198,7 +198,7 @@ similarityThreshold: 0.92
 | `vectordb.timeoutMs` | integer (min 1) | `5000` | Applied to each PostgREST call. |
 | `similarityThreshold` | number (0 to 1.5) | `0.92` | The score is `1 - cosine distance`. `1.01` disables semantic hits (exact-cache only). |
 | `ttlSeconds` | integer (min 1) | `3600` | See the TTL note below. |
-| `exactCaching` | boolean | `true` | Exact-match fast path: the shared KV is checked first, then the `semantic_cache_get_exact_v1` RPC on a KV miss, before any embedding call. |
+| `exactCaching` | boolean | `true` | Exact-match fast path: the shared platform KV is checked first, before any embedding call. The policy never calls `semantic_cache_get_exact_v1` at runtime, so an exact hit costs no database call. |
 | `bypassOnStream` | boolean | `true` | |
 | `promptExtractor` | enum | `openai` | `openai`, `anthropic`, `cohere`, `mistral`, `bedrock`, `vertex`. |
 | `cacheResponseStatusCodes` | array of integer | `[200]` | |

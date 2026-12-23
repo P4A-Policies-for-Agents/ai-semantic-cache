@@ -382,7 +382,6 @@ Configure-time validation (`gate::validate`) fails the policy configuration for:
 | Embedder timeout / 5xx | log, treat as miss, forward upstream | log, return 503 |
 | Pinecone timeout / 5xx on read | log, treat as miss, forward upstream | log, return 503 |
 | Pinecone timeout / 5xx on write | log, return upstream response (write best-effort) | same — write is always best-effort |
-| pgvector: `semantic_cache_get_exact_v1` call fails (non-2xx, timeout, transport) while `exactCaching` is on | log, fall through to the embedding and semantic lookup | log, return 503 |
 | pgvector: `semantic_cache_match_v1` call fails (401, 403, 404, 400 incl. SQLSTATE `22000`, 5xx, timeout or transport error) | log, treat as `bypass-error`, forward upstream | log, return 503 |
 | pgvector: PostgREST non-2xx on write (same causes) | log, return upstream response (write best-effort) | same, write is always best-effort |
 | Platform KV exact-cache read miss/error | log, fall through to semantic lookup | same |
@@ -398,7 +397,7 @@ Configure-time validation (`gate::validate`) fails the policy configuration for:
 
 **Sensitive header stripping.** Before persistence, the engine strips hop-by-hop and credential-bearing headers from the upstream response: `Authorization`, `Proxy-Authenticate`, `Proxy-Authorization`, `WWW-Authenticate`, `Set-Cookie`, `Cookie`, `Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`. Operator-supplied custom headers are passed through. This avoids leaking auth state across cache hits — a defensive default the four major competitors do not document.
 
-**pgvector failure notes.** The store treats any non-2xx PostgREST response as an error, including 404; a 404 (schema not exposed, or a function missing) is never read as a cache miss. There are no retries: one failed call is one error, and under `fail_open` the request goes upstream with `X-Cache: bypass-error`. `vectordb.timeoutMs` (default 5000) applies to each PostgREST call separately, so a miss with `exactCaching` on can spend up to three such budgets (`get_exact`, `match`, then `upsert`), and up to two with it off. A transport failure or timeout is reported as an upstream error with status 0. An expired `vectordb.jwt` is a persistent error of this kind, so under `fail_open` the cache goes silently off until the token is replaced.
+**pgvector failure notes.** The store treats any non-2xx PostgREST response as an error, including 404; a 404 (schema not exposed, or a function missing) is never read as a cache miss. There are no retries: one failed call is one error, and under `fail_open` the request goes upstream with `X-Cache: bypass-error`. `vectordb.timeoutMs` (default 5000) applies to each PostgREST call separately, so a miss spends at most two such budgets (`match`, then `upsert`), whatever `exactCaching` is set to. A transport failure or timeout is reported as an upstream error with status 0. An expired `vectordb.jwt` is a persistent error of this kind, so under `fail_open` the cache goes silently off until the token is replaced.
 
 ### 9.1 Consistency model (best-effort writes)
 
