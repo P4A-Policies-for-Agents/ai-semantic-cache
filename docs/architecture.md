@@ -86,6 +86,26 @@ policies/llm/ai-semantic-cache/
             └── common/mod.rs
 ```
 
+The other variants (`-openai-qdrant`, `-openai-azure-ai-search`, `-openai-pgvector`) follow the same `definition/` + `implementation/` split. The pgvector variant adds a `sql/` directory, because its backing store is a Postgres schema the operator installs:
+
+```
+ai-semantic-cache-policy-openai-pgvector/
+├── README.md
+├── Makefile                                    # test-sql: SQL contract tests (docker + psql)
+├── definition/                                 # gcl.yaml, exchange.json, Makefile
+├── docs/how_to.md                              # operator runbook
+├── sql/
+│   ├── setup.sql                               # template: SCHEMA, EXT_SCHEMA, DIMENSION placeholders
+│   ├── teardown.sql
+│   ├── render.sh                               # fills the placeholders, writes to stdout
+│   └── test/contract.sh                        # SQL contract tests (plain + Supabase-style topologies)
+└── implementation/
+    ├── src/lib.rs                              # PdkPgvectorStore: POST <base>/rpc/<function>
+    ├── src/rpc.rs                              # pure request/response shaping
+    ├── playground/                             # gateway + MockServer + pgvector Postgres + PostgREST
+    └── tests/                                  # pgvector_mock.rs, cache_gate.rs, pgvector_local.rs (#[ignore])
+```
+
 **Why core + thin variant?** Same rationale as `semantic-prompt-guard-policy-*` / `semantic-routing-policy-*`:
 
 1. **Wasm artifact size & cold-start** — each variant ships only the embedder + vector-store clients it uses.
@@ -195,6 +215,7 @@ The configured `similarity_threshold` is a single scalar that the policy compare
 | `ai-semantic-cache-policy-openai-pinecone` | `metric: cosine` (Pinecone serverless) | `[-1, 1]`; for L2-normalized embeddings (OpenAI default) effectively `[0, 1]` | Operator MUST create the Pinecone index with `metric: cosine`. `dotproduct` returns unbounded scores and `euclidean` is a *distance* (lower = closer) — neither is compatible with the default threshold. |
 | `ai-semantic-cache-policy-openai-qdrant` | `vectors.distance: "Cosine"` | `[-1, 1]`; effectively `[0, 1]` for L2-normalized embeddings | Same caveat as Pinecone. The variant's playground README and integration tests both use `Cosine`. |
 | `ai-semantic-cache-policy-openai-azure-ai-search` | Azure AI Search vector field with cosine via `vectorQueries.kind: "vector"` | `@search.score` is **reranked** by Azure (BM25 + vector + reranker), not raw cosine | The 0.92 default still works empirically because reranked scores cluster near 1.0 for true matches, but the absolute number is not directly comparable to Pinecone/Qdrant cosine. Operators tuning the threshold should A/B test against their corpus rather than copy a value across variants. |
+| `ai-semantic-cache-policy-openai-pgvector` | HNSW index with `vector_cosine_ops` (created by `sql/setup.sql`) | `score = 1 - cosine distance`, computed in the `semantic_cache_match_v1` SQL function; `[-1, 1]`, effectively `[0, 1]` for L2-normalized embeddings | Raw cosine, directly comparable to Pinecone and Qdrant, so a tuned threshold transfers. Expired rows are excluded in SQL before scoring. |
 
 **Setting `similarity_threshold = 1.01`** (above the cosine ceiling) is a magic-number convention to disable the semantic-hit branch entirely and run as **exact-cache only**. Documented here so it isn't surprising; future versions may introduce an explicit `disable_semantic` boolean.
 
@@ -261,6 +282,21 @@ The two PDK trait impls (`PdkOpenAICompatibleEmbedder`, `PdkPineconeStore`) live
 
 Target size: ~440 LOC. The Pinecone REST API surface (4 ops × small JSON marshaling) plus the exact-cache plumbing accounts for the size; the per-request engine construction is cheap (Rc clones only).
 
+#### 6.2.1 pgvector variant (`ai-semantic-cache-policy-openai-pgvector`)
+
+The pgvector variant keeps the same driver and swaps the store. `PdkPgvectorStore` implements `VectorStore` by calling four Postgres functions through PostgREST, each as `POST <vectordb.baseUrl>/rpc/<function>` with a JSON body (the shaping lives in the pure `rpc` module):
+
+| `VectorStore` op | Function | Body fields |
+|---|---|---|
+| `query_topk` | `semantic_cache_match_v1` | `p_namespace`, `p_model`, `p_embedding`, `p_k` |
+| `upsert` | `semantic_cache_upsert_v1` | `p_namespace`, `p_model`, `p_prompt_sha`, `p_embedding`, `p_payload`, `p_ttl_seconds` |
+| `get_exact` | `semantic_cache_get_exact_v1` | `p_namespace`, `p_model`, `p_prompt_sha` |
+| `delete` | `semantic_cache_delete_v1` | `p_namespace`, `p_model`, `p_prompt_sha` |
+
+Request headers: `Authorization: Bearer <vectordb.jwt>` always; `apikey` when `vectordb.apiKey` is set and non-blank; `Accept-Profile` and `Content-Profile` set to `vectordb.schema` when it is not `public`.
+
+Database side (`sql/setup.sql`, rendered by `sql/render.sh`): table `semantic_cache_entries` keyed by `(namespace, model, prompt_sha)` with a `vector(N)` column, an HNSW cosine index and a btree on `expires_at`. Row level security is on with no policies and no grants; the four functions are `SECURITY DEFINER` with a pinned `search_path`, and the policy's role (`semantic_cache_gateway`) holds only schema `USAGE` and function `EXECUTE`. Expiry (`expires_at`) is set from the database clock on write, and match and exact lookup exclude rows past it. The policy never deletes expired rows; the operator purges them on a schedule. A NULL or wrong-sized embedding raises SQLSTATE `22000`, which PostgREST returns as HTTP 400.
+
 ## 7. PDK Skill Leverage
 
 Per CLAUDE.md "prefer PDK features over generic Rust":
@@ -302,7 +338,21 @@ Per CLAUDE.md "prefer PDK features over generic Rust":
 | `cache_response_status_codes` | list[uint] | `[200]` | Upstream status codes eligible for caching |
 | `failure_mode` | enum | `fail_open` | `fail_open` forwards upstream on cache infra error; `fail_closed` returns 503 |
 
-**`cacheGate`** (optional object; omit to disable the gate). Field names are the `gcl.yaml` names, identical in all three variants.
+**pgvector variant (`ai-semantic-cache-policy-openai-pgvector`).** The table above is written for the Pinecone MVP. The pgvector variant replaces the `vectordb.*` rows and differs in `ttlSeconds` and the supported extractors. Names are the `gcl.yaml` names:
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `vectordb.baseUrl` | service URL | (required) | PostgREST base URL. The path must not end in `/rpc`, `/rpc/<function>` or `/semantic_cache_entries`; configuration is rejected if it does |
+| `vectordb.schema` | string | `public` | Schema holding the cache objects. Sent as `Accept-Profile` / `Content-Profile` when not `public`. Empty or whitespace-only is rejected |
+| `vectordb.apiKey` | string (sensitive) | none | Sent as the `apikey` header. Required by Supabase; optional otherwise. A blank value is treated as unset |
+| `vectordb.jwt` | string (sensitive) | (required) | Sent as `Authorization: Bearer <jwt>`; its `role` claim must be `semantic_cache_gateway` |
+| `vectordb.timeoutMs` | integer (min 1) | `5000` | Timeout of each PostgREST call |
+| `embedder.dimension` | integer (min 1) | (required) | Must equal the `--dimension` the SQL was rendered with |
+| `similarityThreshold` | number in [0, 1.5] | `0.92` | Compared with `1 - cosine distance`; `1.01` disables semantic hits |
+| `ttlSeconds` | integer (min 1) | `3600` | Expires the exact-cache KV entry **and**, unlike the other variants, the database row (`expires_at = now() + ttlSeconds` on the database clock) |
+| `promptExtractor` | enum | `openai` | `openai`, `anthropic`, `cohere`, `mistral`, `bedrock`, `vertex` (no `dataweave`) |
+
+**`cacheGate`** (optional object; omit to disable the gate). Field names are the `gcl.yaml` names, identical in all four variants.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
@@ -332,6 +382,8 @@ Configure-time validation (`gate::validate`) fails the policy configuration for:
 | Embedder timeout / 5xx | log, treat as miss, forward upstream | log, return 503 |
 | Pinecone timeout / 5xx on read | log, treat as miss, forward upstream | log, return 503 |
 | Pinecone timeout / 5xx on write | log, return upstream response (write best-effort) | same — write is always best-effort |
+| pgvector: PostgREST non-2xx on read (401, 403, 404, 400 incl. SQLSTATE `22000`, 5xx), timeout or transport error | log, treat as `bypass-error`, forward upstream | log, return 503 |
+| pgvector: PostgREST non-2xx on write (same causes) | log, return upstream response (write best-effort) | same, write is always best-effort |
 | Platform KV exact-cache read miss/error | log, fall through to semantic lookup | same |
 | Platform KV exact-cache write error | log, return upstream response | same — exact-cache write is best-effort |
 | Malformed request body | forward upstream untouched, `cache_event=skip-unparseable` | same |
@@ -344,6 +396,8 @@ Configure-time validation (`gate::validate`) fails the policy configuration for:
 **Gate latency trade-off.** The judge is awaited inside `response_filter` before the cache writes, so a miss response waits for it, up to `timeoutMs` (default 3000 ms) when the judge is slow or down. Cache hits never invoke the judge. The writes themselves are also awaited before the response returns (section 9.1). A gate failure never changes the response returned to the client; it only affects whether the write happens. `failure_mode` does not apply to the gate; `onGateError` does.
 
 **Sensitive header stripping.** Before persistence, the engine strips hop-by-hop and credential-bearing headers from the upstream response: `Authorization`, `Proxy-Authenticate`, `Proxy-Authorization`, `WWW-Authenticate`, `Set-Cookie`, `Cookie`, `Connection`, `Keep-Alive`, `Transfer-Encoding`, `TE`, `Trailer`, `Upgrade`. Operator-supplied custom headers are passed through. This avoids leaking auth state across cache hits — a defensive default the four major competitors do not document.
+
+**pgvector failure notes.** The store treats any non-2xx PostgREST response as an error, including 404; a 404 (schema not exposed, or a function missing) is never read as a cache miss. There are no retries: one failed call is one error, and under `fail_open` the request goes upstream with `X-Cache: bypass-error`. `vectordb.timeoutMs` (default 5000) applies to each PostgREST call separately, so a miss that queries and then writes can spend up to two such budgets. A transport failure or timeout is reported as an upstream error with status 0. An expired `vectordb.jwt` is a persistent error of this kind, so under `fail_open` the cache goes silently off until the token is replaced.
 
 ### 9.1 Consistency model (best-effort writes)
 
@@ -398,7 +452,7 @@ When the cache gate skips a write, a separate one-line event is logged (INFO). A
 {"policy": "ai-semantic-cache-policy-openai-qdrant", "event": "gate-skip", "reason": "judge-error"}
 ```
 
-The `policy` field holds the variant's `POLICY_NAME` (for example `ai-semantic-cache-policy-openai-pinecone`, `-openai-qdrant`, or `-openai-azure-ai-search`). These lines never include the prompt, the response, the cache key, or the API key. `gate-skip` is not an `X-Cache` value; the gate adds no response header.
+The `policy` field holds the variant's `POLICY_NAME` (for example `ai-semantic-cache-policy-openai-pinecone`, `-openai-qdrant`, `-openai-azure-ai-search`, or `-openai-pgvector`). These lines never include the prompt, the response, the cache key, or the API key. `gate-skip` is not an `X-Cache` value; the gate adds no response header.
 
 `tokens_saved_estimate` is derived from the cached `usage.total_tokens` recorded at write-time, giving FinOps a real number without a full token-tracking policy.
 
@@ -447,9 +501,20 @@ Boot the wasm policy under `pdk-test` against `httpmock` servers simulating both
 
 `pdk-test` `FlexConfig` (still "Flex" per CLAUDE.md until the toolchain catches up to the Omni rebrand) wires the wasm + the two mockservers in each test; `common/mod.rs` provides `seed_pinecone(...)`, `assert_cache_event(...)`, `make_request(model, prompt)` helpers.
 
+### 11.2.1 pgvector variant tests
+
+| Suite | Command | What it covers |
+|---|---|---|
+| SQL contract | `make test-sql` in the variant directory (needs `docker`, `psql`) | `sql/setup.sql` and `sql/teardown.sql` against a throwaway `pgvector/pgvector` container, in a plain topology (pgvector in `public`) and a Supabase-style topology (pgvector in `extensions`, `anon` / `authenticated` / `service_role` roles). Includes grants, the single-owner behavior, expiry and SQLSTATE `22000` for a NULL embedding |
+| Unit | `cargo test` (runs as part of `make test-ci`) | `rpc` request and response shaping; `configure` validation (missing `jwt`, forbidden `baseUrl` suffixes, empty `schema`, cache gate) |
+| Mock integration | `make test-ci` in `implementation/` | `tests/pgvector_mock.rs` and `tests/cache_gate.rs` with httpmock standing in for the embedder, PostgREST and the upstream: write via the upsert RPC, semantic hit and miss around the threshold, 403 and 404 as `bypass-error` (a 404 is an error, not a miss), non-array match body, namespace and model in the match body, gate cases |
+| Real database | `cargo test --test pgvector_local -- --ignored --nocapture --test-threads=1` in `implementation/` (Docker Desktop, `#[ignore]`) | The policy against a real pgvector Postgres and PostgREST (only the embedder and upstream are mocked): miss then semantic hit, database-side expiry, dimension mismatch falling open with SQLSTATE `22000`, and a wrong-role JWT falling open. Uses host ports 3000 and 55432, so stop the playground first |
+
 ### 11.3 Local dev loop
 
 `make playground` brings up the gateway + a mock OpenAI Embeddings server + Pinecone's local emulator (or a free starter index, per the variant README's playground guide). `curl` examples in the variant README cover hit/miss/bypass paths so a developer can iterate without the full integration harness.
+
+The pgvector variant's playground (`implementation/playground/`) runs the gateway, MockServer for the embedder and the LLM, and a real pgvector Postgres plus PostgREST, so only the vector store is real. Its README covers choosing the dimension and minting the JWT.
 
 ## 12. Documentation Deliverables
 

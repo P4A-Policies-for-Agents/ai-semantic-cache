@@ -11,6 +11,7 @@ Per-variant setup must be done first — see the variant's `docs/how_to.md`:
 - **Pinecone** — [`../ai-semantic-cache-policy-openai-pinecone/docs/how_to.md`](../ai-semantic-cache-policy-openai-pinecone/docs/how_to.md)
 - **Qdrant** — [`../ai-semantic-cache-policy-openai-qdrant/docs/how_to.md`](../ai-semantic-cache-policy-openai-qdrant/docs/how_to.md) (run `init-qdrant.sh`)
 - **Azure AI Search** — [`../ai-semantic-cache-policy-openai-azure-ai-search/docs/how_to.md`](../ai-semantic-cache-policy-openai-azure-ai-search/docs/how_to.md) (run `init-azure-ai-search.sh`)
+- **pgvector** — [`../ai-semantic-cache-policy-openai-pgvector/docs/how_to.md`](../ai-semantic-cache-policy-openai-pgvector/docs/how_to.md) (render and apply `sql/setup.sql`, mint the gateway JWT; the playground does both)
 
 Common prereqs:
 
@@ -133,6 +134,6 @@ curl -s -D - -o /dev/null http://localhost:8185/v1/chat/completions \
 | --------------- | ------------------------------------------------------------ |
 | `MISS`          | No exact or semantic match; upstream called, response stored |
 | `HIT-EXACT`     | Identical request body found in KV                           |
-| `HIT-SEMANTIC`  | Vector search returned a match ≥ `similarityThreshold` (raw cosine for Pinecone / Qdrant; reranked `@search.score` for Azure AI Search) |
+| `HIT-SEMANTIC`  | Vector search returned a match ≥ `similarityThreshold` (raw cosine for Pinecone / Qdrant / pgvector; reranked `@search.score` for Azure AI Search) |
 | `BYPASS-STREAM` | `bypassOnStream=true` and request had `stream: true`         |
 | `BYPASS`        | `similarityThreshold = 1.01` (semantic disabled)             |

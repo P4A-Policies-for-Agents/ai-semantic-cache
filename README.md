@@ -11,8 +11,9 @@ See [docs/architecture.md](./docs/architecture.md) for design and [docs/competit
 | [`ai-semantic-cache-policy-openai-pinecone`](./ai-semantic-cache-policy-openai-pinecone/) | OpenAI-compatible (`/v1/embeddings`) | Pinecone (serverless REST) | PDK shared KV (`DataStorageBuilder.remote`) | Pinecone Local emulator | MVP |
 | [`ai-semantic-cache-policy-openai-qdrant`](./ai-semantic-cache-policy-openai-qdrant/) | OpenAI-compatible | Qdrant (OSS or Cloud) | PDK shared KV | Qdrant OSS in Docker | shipped |
 | [`ai-semantic-cache-policy-openai-azure-ai-search`](./ai-semantic-cache-policy-openai-azure-ai-search/) | OpenAI-compatible | Azure AI Search | PDK shared KV | MockServer (no local emulator from Azure) | shipped |
+| [`ai-semantic-cache-policy-openai-pgvector`](./ai-semantic-cache-policy-openai-pgvector/) | OpenAI-compatible | Postgres + pgvector (>= 0.8.0) via PostgREST (Supabase or self-hosted) | PDK shared KV | Postgres + PostgREST in Docker | new |
 
-All three variants are at version **1.1.0** and include the optional **cache gate** (`cacheGate`): an LLM judge that decides whether a response may be written to the cache. It is off unless `cacheGate` is configured. See [docs/architecture.md](./docs/architecture.md) section 4.1 and each variant's `docs/how_to.md`.
+All four variants are at version **1.1.0** and include the optional **cache gate** (`cacheGate`): an LLM judge that decides whether a response may be written to the cache. It is off unless `cacheGate` is configured. See [docs/architecture.md](./docs/architecture.md) section 4.1 and each variant's `docs/how_to.md`.
 
 ## Prerequisites
 
@@ -29,6 +30,14 @@ All three variants are at version **1.1.0** and include the optional **cache gat
   They are `#[ignore]`d, so they do not run by default. Run them locally with
   `cargo test --test pinecone_local -- --ignored --nocapture --test-threads=1`
   (or `--test qdrant_local`), with `POLICY_REF_NAME` set as the Makefile does.
+- **Docker Desktop** and **`psql`**, only for the pgvector variant's extra tests.
+  `tests/pgvector_local.rs` runs the policy against a real pgvector Postgres
+  behind a real PostgREST and has the same Docker Desktop limitation (and the
+  same `#[ignore]`) as the tests above: run it locally with
+  `cargo test --test pgvector_local -- --ignored --nocapture --test-threads=1`
+  from `ai-semantic-cache-policy-openai-pgvector/implementation`. `make test-sql`
+  in the variant directory runs the SQL contract tests (needs `docker` and `psql`).
+  See the variant README.
 - `cargo-anypoint` 1.8.0 (installed via `make setup`).
 - `anypoint-cli-v4` for `make test` (installs the wasm into
   `policies_config/` so the gateway can load it).
