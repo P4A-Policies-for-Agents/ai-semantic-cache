@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Salesforce, Inc.
+version: "3.3"
+
+services:
+  local-flex:
+    image: mulesoft/flex-gateway:1.11.0
+    ports:
+      - "8185:8185"
+    volumes:
+      - ./config:/usr/local/share/mulesoft/flex-gateway/conf.d/
+    depends_on:
+      - mock-service
+      - postgrest
+
+  # MockServer stands in for the OpenAI-compatible Embeddings endpoint and
+  # the upstream LLM (chat/completions).
+  mock-service:
+    image: mockserver/mockserver:latest
+    ports:
+      - "8080:1080"
+    volumes:
+      - ./config/mockserver:/config
+    environment:
+      - MOCKSERVER_INITIALIZATION_JSON_PATH=/config/init.json
+      - MOCKSERVER_SERVER_PORT=1080
+
+  # Postgres with pgvector. The init script installs the schema from
+  # ../sql/setup.sql (rendered for dimension 3, the mock embedder) and creates
+  # the roles. Local playground credentials only.
+  postgres:
+    image: pgvector/pgvector:0.8.1-pg17
+    environment:
+      - POSTGRES_PASSWORD=postgres
+      # Vector size for the schema; read by init-pgvector.sh. Must equal
+      # embedder.dimension in the policy config. Applies on a fresh volume only.
+      - DIMENSION=${DIMENSION:-3}
+    volumes:
+      - ./init-pgvector.sh:/docker-entrypoint-initdb.d/10-init-pgvector.sh:ro
+      - ../../sql:/sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # PostgREST exposes the RPC functions. The anonymous role has no grants; the
+  # gateway authenticates with a JWT whose `role` claim is
+  # semantic_cache_gateway (see README.md for how to mint it).
+  postgrest:
+    image: postgrest/postgrest:v12.2.12
+    ports:
+      - "3000:3000"
+    environment:
+      - PGRST_DB_URI=postgres://authenticator:authenticator-local-playground@postgres:5432/postgres
+      - PGRST_DB_SCHEMAS=public
+      - PGRST_DB_ANON_ROLE=pgrst_anon
+      # Local playground secret only (at least 32 characters).
+      - PGRST_JWT_SECRET=local-playground-secret-0123456789abcdef
+    depends_on:
+      postgres:
+        condition: service_healthy
