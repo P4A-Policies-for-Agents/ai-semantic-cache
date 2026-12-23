@@ -30,14 +30,15 @@ All four variants are at version **1.1.0** and include the optional **cache gate
   They are `#[ignore]`d, so they do not run by default. Run them locally with
   `cargo test --test pinecone_local -- --ignored --nocapture --test-threads=1`
   (or `--test qdrant_local`), with `POLICY_REF_NAME` set as the Makefile does.
-- **Docker Desktop** and **`psql`**, only for the pgvector variant's extra tests.
+- **Docker Desktop**, for the pgvector variant's real-database test.
   `tests/pgvector_local.rs` runs the policy against a real pgvector Postgres
   behind a real PostgREST and has the same Docker Desktop limitation (and the
-  same `#[ignore]`) as the tests above: run it locally with
-  `cargo test --test pgvector_local -- --ignored --nocapture --test-threads=1`
-  from `ai-semantic-cache-policy-openai-pgvector/implementation`. `make test-sql`
-  in the variant directory runs the SQL contract tests (needs `docker` and `psql`).
-  See the variant README.
+  same `#[ignore]`) as the tests above. Run it from
+  `ai-semantic-cache-policy-openai-pgvector/implementation` with
+  `RUSTUP_TOOLCHAIN=1.97.0` and `POLICY_REF_NAME` exported; the exact commands
+  are in the variant README's Tests section. **`psql`** is needed only for
+  `make test-sql` (the SQL contract tests, run in the variant directory), not
+  for `pgvector_local`.
 - `cargo-anypoint` 1.8.0 (installed via `make setup`).
 - `anypoint-cli-v4` for `make test` (installs the wasm into
   `policies_config/` so the gateway can load it).
