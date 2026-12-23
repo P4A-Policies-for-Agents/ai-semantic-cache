@@ -5,6 +5,7 @@ members = [
     "ai-semantic-cache-core",
     "ai-semantic-cache-policy-openai-pinecone/implementation",
     "ai-semantic-cache-policy-openai-qdrant/implementation",
+    "ai-semantic-cache-policy-openai-pgvector/implementation",
     "ai-semantic-cache-policy-openai-azure-ai-search/implementation",
 ]
 resolver = "2"

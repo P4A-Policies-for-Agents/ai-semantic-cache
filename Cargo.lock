@@ -97,6 +97,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai_semantic_cache_openai_pgvector"
+version = "1.1.0"
+dependencies = [
+ "ai_semantic_cache_core",
+ "anyhow",
+ "async-trait",
+ "hex",
+ "httpmock",
+ "pdk",
+ "pdk-test",
+ "pdk-unit",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "ai_semantic_cache_openai_pinecone"
 version = "1.1.0"
 dependencies = [
