@@ -11,8 +11,10 @@
 # Prereqs (one-time): the docker-compose stack in ../docker-compose.yaml starts
 # Postgres with pgvector, applies sql/setup.sql (dimension 3) and starts
 # PostgREST on :3000. Mint the JWT as README.md describes and paste it below.
-# For a real embedder, rerun the stack with DIMENSION set to the embedder size
-# and set embedder.dimension to the same value.
+# The init script only runs on a fresh volume. For the mock stack keep the
+# default (3) and set embedder.dimension to 3. For a real embedder (this file
+# ships 1536 for text-embedding-3-small), recreate the database with:
+#   docker compose down -v && DIMENSION=1536 docker compose up
 
 apiVersion: gateway.mulesoft.com/v1alpha1
 kind: ApiInstance

@@ -128,6 +128,35 @@ impl PgvectorLocal {
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().parse()?)
     }
+
+    /// Rows whose `expires_at` is already in the past.
+    pub fn expired_row_count(&self) -> anyhow::Result<usize> {
+        let out = Command::new("docker")
+            .args([
+                "exec", PG_NAME, "psql", "-U", "postgres", "-tA", "-c",
+                "select count(*) from public.semantic_cache_entries where expires_at <= now()",
+            ])
+            .output()?;
+        if !out.status.success() {
+            anyhow::bail!("expired_row_count: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().parse()?)
+    }
+
+    /// Call `semantic_cache_match_v1` from the host with `token`; returns the
+    /// HTTP status and body.
+    pub async fn match_rpc(&self, token: &str, embedding: &str) -> anyhow::Result<(u16, String)> {
+        let resp = reqwest::Client::new()
+            .post(format!("{BASE_URL_FOR_HOST}/rpc/semantic_cache_match_v1"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({
+                "p_namespace": "probe", "p_model": "probe",
+                "p_embedding": embedding, "p_k": 1
+            }))
+            .send()
+            .await?;
+        Ok((resp.status().as_u16(), resp.text().await?))
+    }
 }
 
 /// Reclaim both containers when the fixture goes out of scope, including on

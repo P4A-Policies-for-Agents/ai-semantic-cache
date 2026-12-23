@@ -18,6 +18,21 @@ cp config/api.example.yaml config/api.yaml   # then edit the placeholders
 make run
 ```
 
+## Choosing the dimension
+
+The schema is rendered once, when the Postgres volume is first created, with
+`DIMENSION` (default 3, which matches the mock embedder). `embedder.dimension`
+in `api.yaml` must equal it. `config/api.example.yaml` ships the real-OpenAI value
+1536; for the mock stack change it to 3. To switch to a real embedder, recreate
+the database (the init script does not rerun on an existing volume):
+
+```sh
+docker compose down -v
+DIMENSION=1536 docker compose up
+```
+
+## JWT
+
 The JWT for `vectordb.jwt` is HS256 with the claim `role=semantic_cache_gateway`,
 signed with the compose file's `PGRST_JWT_SECRET`:
 

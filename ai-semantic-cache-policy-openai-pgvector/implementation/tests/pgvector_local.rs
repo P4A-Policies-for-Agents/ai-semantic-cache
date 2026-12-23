@@ -222,8 +222,8 @@ async fn expired_entry_is_a_miss() -> anyhow::Result<()> {
     // ttlSeconds 1: the row's expires_at is one second after the write.
     let rig = start_rig(8392, "local-flex-pgv-ttl", &db.jwt(), 3, 1).await?;
 
-    let (first, second, third) = ("pgv-ttl-first", "pgv-ttl-second", "pgv-ttl-third");
-    for prompt in [first, second, third] {
+    let (first, third) = ("pgv-ttl-first", "pgv-ttl-third");
+    for prompt in [first, third] {
         mock_embedding(&rig.mock_server, prompt, vec![0.1, 0.2, 0.3]).await;
         mock_upstream(&rig.mock_server, prompt).await;
     }
@@ -232,23 +232,15 @@ async fn expired_entry_is_a_miss() -> anyhow::Result<()> {
     assert_eq!(x_cache, "miss");
     assert_eq!(wait_for_rows(&db, 1).await?, 1);
 
-    // Still live: a different prompt with the same vector is a semantic hit.
-    // Sent immediately; the 1 s window leaves little margin, so a slow run
-    // falls through to the expiry assertion below rather than failing here.
-    let (x_cache, _) = chat(&rig.api_url, second).await?;
-    assert!(
-        x_cache == "hit-semantic" || x_cache == "miss",
-        "unexpected X-Cache {x_cache}"
-    );
-
     // Well past expiry. The row is still in the table (nothing purges it),
     // yet the database must not return it.
     tokio::time::sleep(Duration::from_secs(3)).await;
     let (x_cache, _) = chat(&rig.api_url, third).await?;
     assert_eq!(x_cache, "miss", "an expired row must not be returned");
-    assert!(
-        db.row_count()? >= 1,
-        "the expired row is still stored; only the query excludes it"
+    assert_eq!(
+        db.expired_row_count()?,
+        1,
+        "the first row is still stored and past expires_at; only the query excludes it"
     );
     Ok(())
 }
@@ -271,6 +263,11 @@ async fn dimension_mismatch_falls_open() -> anyhow::Result<()> {
     assert!(body.contains("chatcmpl-real-pgv"), "falls open to upstream: {body}");
     upstream.assert_hits_async(1).await;
     assert_eq!(db.row_count()?, 0, "nothing may be written on a mismatch");
+
+    // Prove the cause: the database guard rejects the 4-wide vector.
+    let (status, probe) = db.match_rpc(&db.jwt(), "[0.1,0.2,0.3,0.4]").await?;
+    assert_eq!(status, 400, "body: {probe}");
+    assert!(probe.contains("22000"), "expected SQLSTATE 22000: {probe}");
     Ok(())
 }
 
@@ -297,6 +294,12 @@ async fn wrong_role_jwt_falls_open() -> anyhow::Result<()> {
     assert_eq!(x_cache, "bypass-error");
     upstream.assert_hits_async(1).await;
     assert_eq!(db.row_count()?, 0);
+
+    // Prove the cause: this token's role cannot call the function.
+    let (status, probe) = db
+        .match_rpc(&db.jwt_for_role("pgrst_anon"), "[0.1,0.2,0.3]")
+        .await?;
+    assert!(status == 401 || status == 403, "status {status}, body: {probe}");
     Ok(())
 }
 

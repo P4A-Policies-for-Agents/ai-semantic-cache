@@ -26,7 +26,7 @@ hex = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }
-hmac = "0.12"
+hmac = { workspace = true }
 pdk-test = { workspace = true }
 pdk-unit = { workspace = true, features = ["experimental_local_mode"] }
 httpmock = { workspace = true }

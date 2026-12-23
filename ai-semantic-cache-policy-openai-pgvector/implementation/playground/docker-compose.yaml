@@ -32,6 +32,9 @@ services:
     image: pgvector/pgvector:0.8.1-pg17
     environment:
       - POSTGRES_PASSWORD=postgres
+      # Vector size for the schema; read by init-pgvector.sh. Must equal
+      # embedder.dimension in the policy config. Applies on a fresh volume only.
+      - DIMENSION=${DIMENSION:-3}
     volumes:
       - ./init-pgvector.sh:/docker-entrypoint-initdb.d/10-init-pgvector.sh:ro
       - ../../sql:/sql:ro
