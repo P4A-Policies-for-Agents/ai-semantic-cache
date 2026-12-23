@@ -93,6 +93,11 @@ pub(crate) fn parse_match_rows(body: &[u8]) -> Result<Vec<Match>, StoreError> {
         let Some(score) = row.get("score").and_then(Value::as_f64) else {
             continue;
         };
+        // Cosine similarity is in [-1, 2]; a value that overflows f32 is corrupt.
+        let score = score as f32;
+        if !score.is_finite() {
+            continue;
+        }
         let Some(payload) = row
             .get("payload")
             .and_then(|p| serde_json::from_value::<CachedPayload>(p.clone()).ok())
@@ -111,7 +116,7 @@ pub(crate) fn parse_match_rows(body: &[u8]) -> Result<Vec<Match>, StoreError> {
                 model,
                 prompt_sha,
             },
-            score: score as f32,
+            score,
             payload,
         });
     }
@@ -296,6 +301,41 @@ mod tests {
         let rows = parse_match_rows(&body).unwrap();
         assert_eq!(rows.len(), 1);
         assert!((rows[0].score - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_match_rows_skips_non_finite_score() {
+        // 1e39 is a finite f64 but casts to +inf as f32.
+        let body = serde_json::to_vec(&json!([
+            row(json!(1e39), payload_json()),
+            row(json!(-1e39), payload_json()),
+            row(json!(0.8), payload_json()),
+        ]))
+        .unwrap();
+        let rows = parse_match_rows(&body).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!((rows[0].score - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn parse_match_rows_skips_rows_missing_key_fields() {
+        for missing in ["namespace", "model", "prompt_sha"] {
+            let mut r = row(json!(0.9), payload_json());
+            r.as_object_mut().unwrap().remove(missing);
+            let body = serde_json::to_vec(&json!([r])).unwrap();
+            assert!(
+                parse_match_rows(&body).unwrap().is_empty(),
+                "row missing {missing} must be skipped"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_match_rows_skips_row_missing_score() {
+        let mut r = row(json!(0.9), payload_json());
+        r.as_object_mut().unwrap().remove("score");
+        let body = serde_json::to_vec(&json!([r])).unwrap();
+        assert!(parse_match_rows(&body).unwrap().is_empty());
     }
 
     #[test]

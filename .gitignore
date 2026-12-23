@@ -14,6 +14,7 @@ Cargo.lock.bak
 # templates instead.
 ai-semantic-cache-policy-openai-pinecone/implementation/playground/config/api.yaml
 ai-semantic-cache-policy-openai-qdrant/implementation/playground/config/api.yaml
+ai-semantic-cache-policy-openai-pgvector/implementation/playground/config/api.yaml
 ai-semantic-cache-policy-openai-azure-ai-search/implementation/playground/config/api.yaml
 # Generated registration.yaml in any playground (operator-local Omni Gateway
 # Replica registration secrets / cluster IDs).

@@ -1,0 +1,177 @@
+---
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: Extension
+metadata:
+  labels:
+    title: AI Semantic Cache (OpenAI-compatible embedder + pgvector)
+    description: |
+      Semantic LLM response cache. OpenAI-compatible embedder + Postgres
+      with pgvector, reached through PostgREST (Supabase or self-hosted).
+      Model-in-key, exact-cache fast path, configurable similarity
+      threshold, TTL, fail-open/closed.
+    category: LLM
+    metadata/interfaceScope: api,resource
+    metadata/capabilities/assetTypes: llm
+spec:
+  extends:
+    - name: extension-definition
+      namespace: default
+  properties:
+    namespace:
+      type: string
+      title: Cache Namespace
+      description: Logical partition for cached entries. Stored with each cached row; different namespaces never share entries.
+    embedder:
+      type: object
+      title: Embedder (OpenAI-compatible)
+      properties:
+        baseUrl:
+          type: string
+          format: service
+          title: Embeddings Base URL
+          description: OpenAI-compatible embeddings base URL (e.g. https://api.openai.com/v1, https://your-tei.example/v1, http://vllm:8000/v1).
+          default: https://api.openai.com/v1
+        model:
+          type: string
+          title: Embedding Model
+          description: Model name passed in the request body (e.g. text-embedding-3-small).
+          default: text-embedding-3-small
+        apiKey:
+          type: string
+          title: API Key
+          description: Optional API key for authenticated endpoints. Omit for unauthenticated self-hosted servers.
+          "@context":
+            "@characteristics":
+              - "security:sensitive"
+        authHeader:
+          type: string
+          title: Auth Header Name
+          description: Header for the API key. Authorization (default), api-key (Azure OpenAI), X-API-Key (some self-hosted).
+          default: Authorization
+        authScheme:
+          type: string
+          title: Auth Scheme
+          description: Prefix for the API key value. "Bearer" (default); empty for raw-key endpoints (e.g. Azure OpenAI uses raw key in api-key header).
+          default: Bearer
+        dimension:
+          type: integer
+          title: Vector Dimension
+          description: "Vector size. Sent to OpenAI as the `dimensions` request parameter (per-request truncation is supported by `text-embedding-3-small` / `text-embedding-3-large`); the response is also validated to be exactly this size. MUST equal the `DIMENSION` the SQL setup script was rendered with (the `vector(N)` column size). For self-hosted embedders (TEI / vLLM) and older models (`ada-002`), set this to the model's native size — those servers typically ignore the extra request key."
+          minimum: 1
+        timeoutMs:
+          type: integer
+          title: Embedder Timeout (ms)
+          default: 5000
+      required: [baseUrl, model, dimension]
+    vectordb:
+      type: object
+      title: pgvector Vector DB (PostgREST)
+      properties:
+        baseUrl:
+          type: string
+          format: service
+          title: PostgREST Base URL
+          description: PostgREST base URL (e.g. https://<project>.supabase.co/rest/v1 or http://postgrest:3000). Must not end in /rpc, /rpc/<function> or /semantic_cache_entries.
+        schema:
+          type: string
+          title: Schema
+          description: Postgres schema that holds the cache objects. Sent as the Accept-Profile and Content-Profile headers when not `public`.
+          default: public
+        apiKey:
+          type: string
+          title: API Key
+          description: Sent as the `apikey` header. Required by Supabase; omit for self-hosted PostgREST without a gateway key.
+          "@context":
+            "@characteristics":
+              - "security:sensitive"
+        jwt:
+          type: string
+          title: Gateway JWT
+          description: Sent as `Authorization Bearer`. Its `role` claim must be `semantic_cache_gateway`. Required so the policy never runs as the PostgREST anonymous role.
+          "@context":
+            "@characteristics":
+              - "security:sensitive"
+        timeoutMs:
+          type: integer
+          title: PostgREST Timeout (ms)
+          default: 5000
+          minimum: 1
+      required: [baseUrl, jwt]
+    similarityThreshold:
+      type: number
+      title: Similarity Threshold
+      description: Minimum similarity for a semantic hit. The pgvector score is `1 - cosine distance`. Set to 1.01 to disable semantic hits and run as exact-cache only.
+      minimum: 0.0
+      maximum: 1.5
+      default: 0.92
+    ttlSeconds:
+      type: integer
+      title: TTL (seconds)
+      description: TTL for cached entries. Unlike the other variants, pgvector rows also expire at `ttlSeconds` (enforced in SQL; semantic hits never return an expired row). Operators should still purge expired rows on a schedule.
+      default: 3600
+      minimum: 1
+    exactCaching:
+      type: boolean
+      title: Exact-cache Fast Path
+      description: When true, the policy first looks up the SHA-256 of the canonical prompt in the platform shared KV (no database call, no embedding call). Recommended.
+      default: true
+    bypassOnStream:
+      type: boolean
+      default: true
+    promptExtractor:
+      type: string
+      enum: [openai, anthropic, cohere, mistral, bedrock, vertex]
+      default: openai
+    cacheResponseStatusCodes:
+      type: array
+      items:
+        type: integer
+        minimum: 100
+        maximum: 599
+      default: [200]
+    failureMode:
+      type: string
+      enum: [fail_open, fail_closed]
+      default: fail_open
+    cacheGate:
+      type: object
+      title: Cache Gate (OpenAI Decisions)
+      description: Optional LLM-judged cache-write gate. Omit to disable.
+      properties:
+        baseUrl:
+          type: string
+          format: service
+          title: Decisions Base URL
+          default: https://api.openai.com/v1
+        apiKey:
+          type: string
+          title: Decisions API Key
+          "@context":
+            "@characteristics":
+              - "security:sensitive"
+        model:
+          type: string
+          default: gpt-6-luna
+        timeoutMs:
+          type: integer
+          default: 3000
+          minimum: 1
+        maxResponseChars:
+          type: integer
+          default: 8000
+          minimum: 1
+        onGateError:
+          type: string
+          enum: [skip_write, write]
+          default: skip_write
+        questions:
+          type: array
+          items:
+            type: object
+            properties:
+              name: {type: string}
+              instructions: {type: string}
+              threshold: {type: number, minimum: 0.0, maximum: 1.0, default: 0.5}
+            required: [name, instructions]
+      required: [baseUrl]
+  required: [namespace, embedder, vectordb]
