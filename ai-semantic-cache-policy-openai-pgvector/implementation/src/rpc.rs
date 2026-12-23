@@ -137,7 +137,9 @@ pub(crate) fn parse_exact_rows(body: &[u8]) -> Result<Option<CachedPayload>, Sto
                 .map(Some)
                 .map_err(|e| StoreError::Malformed(format!("exact payload: {e}"))),
         },
-        _ => Err(StoreError::Malformed("exact response is not an array".into())),
+        _ => Err(StoreError::Malformed(
+            "exact response is not an array".into(),
+        )),
     }
 }
 
@@ -170,13 +172,22 @@ mod tests {
 
     #[test]
     fn rpc_path_trims_trailing_slash() {
-        assert_eq!(rpc_path("/rest/v1/", FN_MATCH), "/rest/v1/rpc/semantic_cache_match_v1");
+        assert_eq!(
+            rpc_path("/rest/v1/", FN_MATCH),
+            "/rest/v1/rpc/semantic_cache_match_v1"
+        );
         assert_eq!(rpc_path("", FN_MATCH), "/rpc/semantic_cache_match_v1");
     }
 
     #[test]
     fn upsert_body_has_all_fields_and_base64_body() {
-        let b = upsert_body(&key(), &[0.1, 0.2, 0.3], &payload(), Duration::from_secs(3600)).unwrap();
+        let b = upsert_body(
+            &key(),
+            &[0.1, 0.2, 0.3],
+            &payload(),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
         assert_eq!(b["p_namespace"], "ns");
         assert_eq!(b["p_model"], "gpt");
         assert_eq!(b["p_prompt_sha"], key().prompt_sha);
@@ -219,7 +230,10 @@ mod tests {
     #[test]
     fn headers_add_apikey_only_when_set() {
         assert_eq!(get(&headers(None, "j", "public"), "apikey"), None);
-        assert_eq!(get(&headers(Some("ak"), "j", "public"), "apikey"), Some("ak"));
+        assert_eq!(
+            get(&headers(Some("ak"), "j", "public"), "apikey"),
+            Some("ak")
+        );
     }
 
     #[test]
@@ -281,13 +295,22 @@ mod tests {
     #[test]
     fn parse_match_rows_empty_array_and_empty_body() {
         assert!(parse_match_rows(b"[]").unwrap().is_empty());
-        assert!(matches!(parse_match_rows(b""), Err(StoreError::Malformed(_))));
+        assert!(matches!(
+            parse_match_rows(b""),
+            Err(StoreError::Malformed(_))
+        ));
     }
 
     #[test]
     fn parse_match_rows_rejects_non_array() {
-        assert!(matches!(parse_match_rows(b"{}"), Err(StoreError::Malformed(_))));
-        assert!(matches!(parse_match_rows(b"null"), Err(StoreError::Malformed(_))));
+        assert!(matches!(
+            parse_match_rows(b"{}"),
+            Err(StoreError::Malformed(_))
+        ));
+        assert!(matches!(
+            parse_match_rows(b"null"),
+            Err(StoreError::Malformed(_))
+        ));
     }
 
     #[test]

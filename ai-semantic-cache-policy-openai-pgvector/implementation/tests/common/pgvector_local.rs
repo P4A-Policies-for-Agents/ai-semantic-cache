@@ -119,7 +119,13 @@ impl PgvectorLocal {
     pub fn row_count(&self) -> anyhow::Result<usize> {
         let out = Command::new("docker")
             .args([
-                "exec", PG_NAME, "psql", "-U", "postgres", "-tA", "-c",
+                "exec",
+                PG_NAME,
+                "psql",
+                "-U",
+                "postgres",
+                "-tA",
+                "-c",
                 "select count(*) from public.semantic_cache_entries",
             ])
             .output()?;
@@ -133,12 +139,21 @@ impl PgvectorLocal {
     pub fn expired_row_count(&self) -> anyhow::Result<usize> {
         let out = Command::new("docker")
             .args([
-                "exec", PG_NAME, "psql", "-U", "postgres", "-tA", "-c",
+                "exec",
+                PG_NAME,
+                "psql",
+                "-U",
+                "postgres",
+                "-tA",
+                "-c",
                 "select count(*) from public.semantic_cache_entries where expires_at <= now()",
             ])
             .output()?;
         if !out.status.success() {
-            anyhow::bail!("expired_row_count: {}", String::from_utf8_lossy(&out.stderr));
+            anyhow::bail!(
+                "expired_row_count: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim().parse()?)
     }
@@ -210,7 +225,15 @@ fn render_setup_sql() -> anyhow::Result<String> {
 fn psql(sql: &str) -> anyhow::Result<()> {
     let mut child = Command::new("docker")
         .args([
-            "exec", "-i", PG_NAME, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-q",
+            "exec",
+            "-i",
+            PG_NAME,
+            "psql",
+            "-U",
+            "postgres",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-q",
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -232,7 +255,15 @@ async fn wait_postgres() -> anyhow::Result<()> {
     while std::time::Instant::now() < deadline {
         let ready = Command::new("docker")
             .args([
-                "exec", PG_NAME, "psql", "-U", "postgres", "-h", "127.0.0.1", "-tA", "-c",
+                "exec",
+                PG_NAME,
+                "psql",
+                "-U",
+                "postgres",
+                "-h",
+                "127.0.0.1",
+                "-tA",
+                "-c",
                 "select 1",
             ])
             .output()
@@ -259,7 +290,13 @@ async fn wait_postgrest(token: &str) -> anyhow::Result<()> {
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while std::time::Instant::now() < deadline {
-        if let Ok(r) = client.post(&url).bearer_auth(token).json(&body).send().await {
+        if let Ok(r) = client
+            .post(&url)
+            .bearer_auth(token)
+            .json(&body)
+            .send()
+            .await
+        {
             if r.status().is_success() {
                 return Ok(());
             }

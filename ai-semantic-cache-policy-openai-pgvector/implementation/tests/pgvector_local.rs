@@ -260,7 +260,10 @@ async fn dimension_mismatch_falls_open() -> anyhow::Result<()> {
 
     let (x_cache, body) = chat(&rig.api_url, prompt).await?;
     assert_eq!(x_cache, "bypass-error");
-    assert!(body.contains("chatcmpl-real-pgv"), "falls open to upstream: {body}");
+    assert!(
+        body.contains("chatcmpl-real-pgv"),
+        "falls open to upstream: {body}"
+    );
     upstream.assert_hits_async(1).await;
     assert_eq!(db.row_count()?, 0, "nothing may be written on a mismatch");
 
@@ -299,7 +302,10 @@ async fn wrong_role_jwt_falls_open() -> anyhow::Result<()> {
     let (status, probe) = db
         .match_rpc(&db.jwt_for_role("pgrst_anon"), "[0.1,0.2,0.3]")
         .await?;
-    assert!(status == 401 || status == 403, "status {status}, body: {probe}");
+    assert!(
+        status == 401 || status == 403,
+        "status {status}, body: {probe}"
+    );
     Ok(())
 }
 
