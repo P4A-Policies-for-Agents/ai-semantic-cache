@@ -14,8 +14,10 @@
 // All cases exercise the MISS path (empty `semantic_cache_match_v1` result
 // and empty exact-cache lookup). Every case uses a distinct model, and the
 // write is observed as the hit count of a `semantic_cache_upsert_v1` mock
-// that matches that model. The exact-cache entry is the same row as the
-// semantic entry, so one upsert covers both writes.
+// that matches that model. The exact-cache entry is a separate platform
+// DataStorage (KV) entry, gated like the upsert, so it is observed by a
+// second identical request: `X-Cache: hit-exact` if it was written, another
+// `miss` if the gate kept it out.
 //
 // The upsert is best-effort from the response filter, so "write happened"
 // assertions poll; "write absent" assertions settle for a fixed interval
@@ -310,28 +312,48 @@ async fn eventually_hits(mock: &Mock<'_>, want: usize) -> usize {
     hits
 }
 
-/// Asserts that the gate kept the response out of the cache: no upsert RPC
-/// arrives, even after a settle interval.
+/// Asserts that no write of either kind happened for a response that the
+/// gate should have kept out of the cache: no upsert RPC, and a second
+/// identical request is another miss (the exact KV entry was not written).
 async fn assert_no_writes(
-    _base_url: &str,
-    _model: &str,
-    _prompt: &str,
+    base_url: &str,
+    model: &str,
+    prompt: &str,
     m: &MissMocks<'_>,
 ) -> anyhow::Result<()> {
+    tokio::time::sleep(SETTLE).await;
+    m.upsert.assert_hits_async(0).await;
+
+    let second = post_chat(base_url, model, prompt).await?;
+    assert_eq!(second.status(), 200);
+    assert_eq!(
+        x_cache(&second),
+        "miss",
+        "exact cache must not have been written: second request must miss"
+    );
     tokio::time::sleep(SETTLE).await;
     m.upsert.assert_hits_async(0).await;
     Ok(())
 }
 
-/// Asserts that the write happened: exactly one upsert RPC was observed.
+/// Asserts that both writes happened: exactly one upsert RPC observed, and a
+/// second identical request is served from the exact KV cache.
 async fn assert_both_writes(
-    _base_url: &str,
-    _model: &str,
-    _prompt: &str,
+    base_url: &str,
+    model: &str,
+    prompt: &str,
     m: &MissMocks<'_>,
 ) -> anyhow::Result<()> {
     let upserts = eventually_hits(&m.upsert, 1).await;
     assert_eq!(upserts, 1, "expected exactly one upsert RPC");
+
+    let second = post_chat(base_url, model, prompt).await?;
+    assert_eq!(second.status(), 200);
+    assert_eq!(
+        x_cache(&second),
+        "hit-exact",
+        "exact cache must have been written: second request must hit-exact"
+    );
     Ok(())
 }
 
@@ -358,7 +380,7 @@ async fn gate_veto_skips_upsert() -> anyhow::Result<()> {
     m.upstream.assert_async().await;
     judge.assert_hits_async(1).await;
 
-    // Neither the vector upsert nor the exact-cache write may happen.
+    // Neither the upsert RPC nor the exact-cache KV write may happen.
     assert_no_writes(&setup.skip_url, model, prompt, &m).await
 }
 
