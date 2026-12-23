@@ -11,10 +11,9 @@
 //   - port 8387: `skip_write`
 //   - port 8388: `write`
 //
-// All cases exercise the MISS path (empty `semantic_cache_match_v1` result
-// and empty exact-cache lookup). Every case uses a distinct model, and the
-// write is observed as the hit count of a `semantic_cache_upsert_v1` mock
-// that matches that model. The exact-cache entry is a separate platform
+// All cases exercise the MISS path (empty `semantic_cache_match_v1`
+// result). Every case uses a distinct model, and the write is observed as
+// the hit count of a `semantic_cache_upsert_v1` mock that matches that model. The exact-cache entry is a separate platform
 // DataStorage (KV) entry, gated like the upsert, so it is observed by a
 // second identical request: `X-Cache: hit-exact` if it was written, another
 // `miss` if the gate kept it out.
@@ -196,16 +195,6 @@ async fn mock_miss_path<'a>(server: &'a MockServer, model: &str, prompt: &str) -
                     })
                     .to_string(),
                 );
-        })
-        .await;
-    server
-        .mock_async(|when, then| {
-            when.method("POST")
-                .path("/rpc/semantic_cache_get_exact_v1")
-                .body_contains(format!("\"p_model\":\"{model}\""));
-            then.status(200)
-                .header("Content-Type", "application/json")
-                .body("[]");
         })
         .await;
     server

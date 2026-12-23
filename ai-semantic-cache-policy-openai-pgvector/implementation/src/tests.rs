@@ -241,7 +241,20 @@ mod tests {
     fn every_forbidden_vectordb_suffix_is_rejected() {
         let forbidden = crate::forbidden_vectordb_suffixes();
         let refs: Vec<&str> = forbidden.iter().map(String::as_str).collect();
-        assert_eq!(refs.len(), 6, "expected six forbidden suffixes: {refs:?}");
+        let mut sorted = refs.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            sorted,
+            vec![
+                "/rpc",
+                "/rpc/semantic_cache_delete_v1",
+                "/rpc/semantic_cache_get_exact_v1",
+                "/rpc/semantic_cache_match_v1",
+                "/rpc/semantic_cache_upsert_v1",
+                "/semantic_cache_entries",
+            ],
+            "forbidden suffix set changed"
+        );
         for suffix in &refs {
             for path in [format!("/rest/v1{suffix}"), format!("/rest/v1{suffix}/")] {
                 let err = ai_semantic_cache_core::driver::reject_service_path_with_suffix(

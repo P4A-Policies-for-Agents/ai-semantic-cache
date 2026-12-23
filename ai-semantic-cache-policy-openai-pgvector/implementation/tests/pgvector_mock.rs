@@ -8,8 +8,8 @@
 // `POST /rpc/semantic_cache_<fn>_v1`.
 //
 // Every case uses a distinct model and prompt so its mocks do not collide
-// with another case's. The exact-cache lookup is mocked as an empty result
-// everywhere, so only the semantic path decides hit or miss.
+// with another case's. The exact cache lives in the platform KV, not behind
+// the RPC, so `semantic_cache_get_exact_v1` is never expected to be called.
 
 #[allow(dead_code)]
 mod common;
@@ -177,8 +177,23 @@ async fn mock_embedding(server: &MockServer, prompt: &str) {
         .await;
 }
 
-/// The exact-cache lookup returns no row, so the semantic path decides.
-async fn mock_exact_miss(server: &MockServer, model: &str) {
+/// `upsert` mock for one model. Returns the mock so tests can count hits.
+async fn mock_upsert<'a>(server: &'a MockServer, model: &str, status: u16) -> Mock<'a> {
+    server
+        .mock_async(|when, then| {
+            when.method("POST")
+                .path(UPSERT_PATH)
+                .header("authorization", "Bearer test-jwt")
+                .header("apikey", "test-apikey")
+                .body_contains("\"p_ttl_seconds\":3600")
+                .body_contains(format!("\"p_model\":\"{model}\""));
+            then.status(status);
+        })
+        .await
+}
+
+/// The exact-cache RPC must never be called (the exact cache is the KV).
+async fn mock_exact_never<'a>(server: &'a MockServer, model: &str) -> Mock<'a> {
     server
         .mock_async(|when, then| {
             when.method("POST")
@@ -188,7 +203,7 @@ async fn mock_exact_miss(server: &MockServer, model: &str) {
                 .header("Content-Type", "application/json")
                 .body("[]");
         })
-        .await;
+        .await
 }
 
 /// `match` mock for one model. `status`/`body` is the canned answer.
@@ -261,40 +276,55 @@ async fn eventually_hits(mock: &Mock<'_>, want: usize) -> usize {
     hits
 }
 
-#[pdk_test]
-async fn cache_miss_writes_via_upsert_rpc() -> anyhow::Result<()> {
-    let setup = setup_test().await?;
-    let prompt = "miss-writes-prompt-unique-token";
-    let model = "model-miss-writes";
-
+async fn miss_writes(
+    setup: &TestSetup,
+    model: &str,
+    prompt: &str,
+    upsert_status: u16,
+) -> anyhow::Result<()> {
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
-    mock_match(&setup.mock_server, model, 200, "[]".into()).await;
-    let upsert = setup
-        .mock_server
-        .mock_async(|when, then| {
-            when.method("POST")
-                .path(UPSERT_PATH)
-                .header("authorization", "Bearer test-jwt")
-                .header("apikey", "test-apikey")
-                .body_contains("\"p_ttl_seconds\":3600")
-                .body_contains(format!("\"p_model\":\"{model}\""));
-            then.status(204);
-        })
-        .await;
+    let exact = mock_exact_never(&setup.mock_server, model).await;
+    let matched = mock_match(&setup.mock_server, model, 200, "[]".into()).await;
+    let upsert = mock_upsert(&setup.mock_server, model, upsert_status).await;
     let upstream = mock_upstream(&setup.mock_server, prompt, 200).await;
 
     let resp = post_chat(&setup.api_url, model, prompt).await?;
     assert_eq!(resp.status(), 200);
     assert_eq!(x_cache(&resp), "miss");
     upstream.assert_async().await;
+    matched.assert_hits_async(1).await;
 
     assert_eq!(
         eventually_hits(&upsert, 1).await,
         1,
         "expected one upsert RPC with bearer JWT, apikey, ttl and model"
     );
+    exact.assert_hits_async(0).await;
     Ok(())
+}
+
+#[pdk_test]
+async fn cache_miss_writes_via_upsert_rpc() -> anyhow::Result<()> {
+    let setup = setup_test().await?;
+    miss_writes(
+        setup,
+        "model-miss-writes",
+        "miss-writes-prompt-unique-token",
+        204,
+    )
+    .await
+}
+
+#[pdk_test]
+async fn cache_miss_writes_when_upsert_returns_200_empty_body() -> anyhow::Result<()> {
+    let setup = setup_test().await?;
+    miss_writes(
+        setup,
+        "model-miss-writes-200",
+        "miss-writes-200-prompt-unique-token",
+        200,
+    )
+    .await
 }
 
 #[pdk_test]
@@ -304,7 +334,6 @@ async fn semantic_hit_above_threshold() -> anyhow::Result<()> {
     let model = "model-semantic-hit";
 
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
     let cached = cached_payload(
         r#"{"id":"chatcmpl-cached","choices":[{"message":{"content":"Cached!"}}],"usage":{"total_tokens":7}}"#,
     );
@@ -315,6 +344,7 @@ async fn semantic_hit_above_threshold() -> anyhow::Result<()> {
         json!([match_row(model, 0.97, cached)]).to_string(),
     )
     .await;
+    let upsert = mock_upsert(&setup.mock_server, model, 204).await;
     let upstream = mock_upstream(&setup.mock_server, prompt, 500).await;
 
     let resp = post_chat(&setup.api_url, model, prompt).await?;
@@ -326,6 +356,8 @@ async fn semantic_hit_above_threshold() -> anyhow::Result<()> {
         "cached body expected: {body}"
     );
     upstream.assert_hits_async(0).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    upsert.assert_hits_async(0).await;
     Ok(())
 }
 
@@ -336,7 +368,6 @@ async fn cache_miss_below_threshold() -> anyhow::Result<()> {
     let model = "model-below-threshold";
 
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
     let cached =
         cached_payload(r#"{"id":"old-cached","choices":[{"message":{"content":"stale"}}]}"#);
     mock_match(
@@ -364,8 +395,7 @@ async fn rpc_403_falls_open_with_bypass_error() -> anyhow::Result<()> {
     let model = "model-rpc-403";
 
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
-    mock_match(
+    let matched = mock_match(
         &setup.mock_server,
         model,
         403,
@@ -382,6 +412,7 @@ async fn rpc_403_falls_open_with_bypass_error() -> anyhow::Result<()> {
         body.contains("fresh answer"),
         "upstream answer expected: {body}"
     );
+    matched.assert_hits_async(1).await;
     upstream.assert_async().await;
     Ok(())
 }
@@ -395,14 +426,8 @@ async fn rpc_404_is_an_error_not_a_miss() -> anyhow::Result<()> {
     let model = "model-rpc-404";
 
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
-    mock_match(
-        &setup.mock_server,
-        model,
-        404,
-        json!({"code": "PGRST202", "message": "Could not find the function"}).to_string(),
-    )
-    .await;
+    // Empty array body: only the 404 status can make this an error.
+    let matched = mock_match(&setup.mock_server, model, 404, "[]".into()).await;
     let upstream = mock_upstream(&setup.mock_server, prompt, 200).await;
 
     let resp = post_chat(&setup.api_url, model, prompt).await?;
@@ -412,6 +437,7 @@ async fn rpc_404_is_an_error_not_a_miss() -> anyhow::Result<()> {
         "bypass-error",
         "a 404 from the store must not be reported as a plain miss"
     );
+    matched.assert_hits_async(1).await;
     upstream.assert_async().await;
     Ok(())
 }
@@ -423,13 +449,13 @@ async fn non_array_match_body_falls_open() -> anyhow::Result<()> {
     let model = "model-non-array";
 
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
-    mock_match(&setup.mock_server, model, 200, "{}".into()).await;
+    let matched = mock_match(&setup.mock_server, model, 200, "{}".into()).await;
     let upstream = mock_upstream(&setup.mock_server, prompt, 200).await;
 
     let resp = post_chat(&setup.api_url, model, prompt).await?;
     assert_eq!(resp.status(), 200);
     assert_eq!(x_cache(&resp), "bypass-error");
+    matched.assert_hits_async(1).await;
     upstream.assert_async().await;
     Ok(())
 }
@@ -441,7 +467,6 @@ async fn namespace_and_model_carried_in_match_body() -> anyhow::Result<()> {
     let model = "model-ns-and-model";
 
     mock_embedding(&setup.mock_server, prompt).await;
-    mock_exact_miss(&setup.mock_server, model).await;
     // Matches only when the body carries both the namespace and the model.
     let cached =
         cached_payload(r#"{"id":"chatcmpl-scoped","choices":[{"message":{"content":"scoped"}}]}"#);
