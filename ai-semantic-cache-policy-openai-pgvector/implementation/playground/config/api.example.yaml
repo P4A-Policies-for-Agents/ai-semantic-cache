@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Salesforce, Inc.
+#
+# Template playground config for the pgvector variant.
+#
+# Usage:
+#   cp api.example.yaml api.yaml
+#   $EDITOR api.yaml         # replace the <placeholders> below
+#   make run                 # the gitignored api.yaml is loaded by the gateway
+#
+# Prereqs (one-time): the docker-compose stack in ../docker-compose.yaml starts
+# Postgres with pgvector, applies sql/setup.sql (dimension 3) and starts
+# PostgREST on :3000. Mint the JWT as README.md describes and paste it below.
+# For a real embedder, rerun the stack with DIMENSION set to the embedder size
+# and set embedder.dimension to the same value.
+
+apiVersion: gateway.mulesoft.com/v1alpha1
+kind: ApiInstance
+metadata:
+  name: llm-api
+spec:
+  address: http://0.0.0.0:8185
+  services:
+    upstream:
+      # Real OpenAI chat completions endpoint (or any OpenAI-compatible LLM).
+      # For the mock stack use http://mock-service:1080 instead.
+      address: https://api.openai.com
+      routes:
+        - config:
+            destinationPath: /
+  policies:
+    - policyRef:
+        name: ai-semantic-cache-policy-openai-pgvector-v1-1-impl
+        namespace: default
+      config:
+        namespace: "local-dev"
+        embedder:
+          # OpenAI embeddings endpoint root. Helper appends `/embeddings`.
+          baseUrl: "https://api.openai.com/v1"
+          model: "text-embedding-3-small"
+          apiKey: "<your-openai-api-key>"
+          authHeader: "Authorization"
+          authScheme: "Bearer"
+          # Must equal the DIMENSION the schema was rendered with.
+          dimension: 1536
+          timeoutMs: 8000
+        vectordb:
+          # PostgREST base URL; must not end in /rpc.
+          baseUrl: "http://postgrest:3000"
+          schema: "public"
+          # HS256 JWT with claim role=semantic_cache_gateway, signed with the
+          # PGRST_JWT_SECRET of the compose stack.
+          jwt: "<your-postgrest-jwt>"
+          # Only needed behind an API gateway that requires an apikey header
+          # (for example a Supabase project).
+          # apiKey: "<your-project-api-key>"
+          timeoutMs: 8000
+        similarityThreshold: 0.92
+        ttlSeconds: 3600
+        exactCaching: true
+        bypassOnStream: true
+        promptExtractor: "openai"
+        cacheResponseStatusCodes: [200]
+        failureMode: "fail_open"
