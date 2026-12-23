@@ -32,7 +32,7 @@ spec:
             destinationPath: /
   policies:
     - policyRef:
-        name: ai-semantic-cache-policy-openai-pgvector-v1-1-impl
+        name: ai-semantic-cache-policy-openai-pgvector-v1-0-impl
         namespace: default
       config:
         namespace: "local-dev"

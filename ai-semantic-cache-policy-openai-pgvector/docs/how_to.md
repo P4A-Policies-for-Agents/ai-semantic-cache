@@ -11,7 +11,7 @@ End-to-end operator runbook for the pgvector variant of the AI Semantic Cache po
 | **A database role to run the setup script** | yes | One role that will own the table and the functions (see the single-owner rule below). |
 | **OpenAI (or OpenAI-compatible) embeddings endpoint** | yes | The policy calls `POST <embedder.baseUrl>/embeddings`. |
 | **Anypoint Exchange + API Manager** | yes | The policy is attached to an API instance in API Manager. |
-| **`bash`, `perl`, `psql`** | yes | `sql/render.sh` needs bash and perl; you apply the rendered SQL with `psql` or the Supabase SQL editor. |
+| **`bash`, `perl`, `psql`** | yes | `sql/render.sh` needs bash and perl; you apply the rendered SQL with `psql` or, on Supabase, the SQL editor (not verified here). |
 | **Docker Desktop** | optional | Only for the local playground and the local tests. |
 
 ## 2. One-time database setup (REQUIRED)
@@ -46,7 +46,7 @@ sql/render.sh --schema public --ext-schema extensions --dimension 1536 > setup.r
 sql/render.sh --schema public --ext-schema public --dimension 1536 > setup.rendered.sql
 ```
 
-Apply `setup.rendered.sql` as ONE role, with `psql -v ON_ERROR_STOP=1 -f setup.rendered.sql` or in the Supabase SQL editor. The script runs in a single transaction, creates the vector extension if missing (`create extension if not exists vector with schema <ext-schema>`), and is idempotent: re-running it keeps existing rows. `sql/teardown.sql` (rendered the same way with `--file teardown.sql`) removes what setup creates.
+Apply `setup.rendered.sql` as ONE role, with `psql -v ON_ERROR_STOP=1 -f setup.rendered.sql` or in the Supabase SQL editor (not verified here). The script runs in a single transaction, creates the vector extension if missing (`create extension if not exists vector with schema <ext-schema>`), and is idempotent: re-running it keeps existing rows. `sql/teardown.sql` (rendered the same way with `--file teardown.sql`) removes what setup creates.
 
 `--dimension` must equal `embedder.dimension` in the policy config (section 4). The table column is `vector(<dimension>)`.
 
@@ -126,7 +126,7 @@ What the Supabase docs state:
 
 - The JWT `role` claim is the Postgres role used when applying row level security.
 - A token minted outside Supabase Auth is sent in the `Authorization: Bearer` header. It does not replace the separate `apikey` header, which still needs a publishable or secret key (or a legacy key). That is why the policy has both `vectordb.jwt` and `vectordb.apiKey`; set both on Supabase.
-- **Projects still on the legacy JWT secret:** the legacy secret can be extracted, so you can sign your own HS256 token with it. The docs label the legacy secret "No longer recommended" and "available for backward compatibility", and say it also signs the `anon` and `service_role` keys and all user tokens; so a leak of it is serious. Prefer the asymmetric path below.
+- **Projects still on the legacy JWT secret:** the legacy secret can be extracted, so you can sign your own HS256 token with it. The docs label the legacy secret "No longer recommended" and "available for backward compatibility", and say it also signs the `anon` and `service_role` keys and all user tokens; so a leak of it would be serious (our inference from that statement). Prefer the asymmetric path below.
 - **Projects on Supabase-held asymmetric signing keys:** the docs state that extracting the private key from Supabase is not possible, so a token for a custom role cannot be signed with a Supabase-generated key. To mint your own tokens you must import your own signing key (for example one generated with `supabase gen signing-key --algorithm ES256`), add it as a standby key, then use "Rotate key" to activate it. The minted JWT's `kid` header must match the key id used at import, and the payload needs `role` and `exp` (`sub` optional). The docs mention a `supabase gen bearer-jwt` CLI command for generating such tokens; check its options for setting a custom `role` before relying on it (not verified here).
 - `exp`: the docs describe it as the time after which a token is not trusted even if properly signed, and require it for minted tokens. They give no recommended lifetime for self-minted tokens. Choose a long one (months to a year) and put the expiry date in your rotation calendar.
 
@@ -230,7 +230,7 @@ With `failureMode: fail_open` every failure below shows up as `X-Cache: bypass-e
 | Always `miss`, never a semantic hit, no errors | Threshold too high, `exactCaching` and unique prompts, or every row filtered (single-owner problem silently filters all rows). | Lower `similarityThreshold` to about 0.85 to debug; check that rows exist and `expires_at` is in the future; check table ownership. |
 | Misses on a busy namespace even though a close entry exists | More than `hnsw.max_scan_tuples` expired rows ahead of the live ones. | Purge (2.6). |
 | Setup script fails creating the HNSW index | `--dimension` above 2000. | Use 2000 or less (2.7). |
-| Setup fails with `type "vector" does not exist` | `--ext-schema` does not match where pgvector is installed. | Supabase usually `extensions`, self-hosted usually `public`. |
+| Setup fails with `type "vector" does not exist` | `--ext-schema` does not match where pgvector is installed. | Supabase: `extensions` per the repo's setup notes (not re-verified against Supabase docs); self-hosted usually `public`. |
 | `503` to the client | `failureMode: fail_closed` and the database or embedder failed. | Fix the cause or switch to `fail_open`. |
 
 ## 7. Cache invalidation
