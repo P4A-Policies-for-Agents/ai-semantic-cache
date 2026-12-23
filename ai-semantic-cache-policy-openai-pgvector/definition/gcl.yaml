@@ -87,7 +87,7 @@ spec:
         jwt:
           type: string
           title: Gateway JWT
-          description: Sent as `Authorization Bearer`. Its `role` claim must be `semantic_cache_gateway`. Required so the policy never runs as the PostgREST anonymous role.
+          description: "Sent as `Authorization: Bearer <jwt>`. Its `role` claim must be `semantic_cache_gateway`. Required so the policy never runs as the PostgREST anonymous role."
           "@context":
             "@characteristics":
               - "security:sensitive"
