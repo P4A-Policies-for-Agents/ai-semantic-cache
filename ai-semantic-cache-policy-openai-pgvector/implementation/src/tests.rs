@@ -236,4 +236,25 @@ mod tests {
         );
         assert_eq!(response.status_code(), 200);
     }
+
+    #[test]
+    fn every_forbidden_vectordb_suffix_is_rejected() {
+        let forbidden = crate::forbidden_vectordb_suffixes();
+        let refs: Vec<&str> = forbidden.iter().map(String::as_str).collect();
+        assert_eq!(refs.len(), 6, "expected six forbidden suffixes: {refs:?}");
+        for suffix in &refs {
+            for path in [format!("/rest/v1{suffix}"), format!("/rest/v1{suffix}/")] {
+                let err = ai_semantic_cache_core::driver::reject_service_path_with_suffix(
+                    "vectordb.baseUrl",
+                    &path,
+                    &refs,
+                )
+                .expect_err(&format!("path {path} must be rejected"));
+                assert!(
+                    err.to_string().contains(suffix),
+                    "error for {path} should name a forbidden suffix, got: {err}"
+                );
+            }
+        }
+    }
 }
