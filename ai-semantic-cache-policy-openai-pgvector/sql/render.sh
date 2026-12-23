@@ -18,9 +18,16 @@
 
 set -euo pipefail
 
+# usage [exit-code]: print the synopsis; to stdout for --help (exit 0), to
+# stderr for a usage error (exit 2).
 usage() {
-  sed -n '8,13p' "$0" | sed 's/^# \{0,1\}//' >&2
-  exit 2
+  local code="${1:-2}"
+  if [ "$code" -eq 0 ]; then
+    sed -n '8,13p' "$0" | sed 's/^# \{0,1\}//'
+  else
+    sed -n '8,13p' "$0" | sed 's/^# \{0,1\}//' >&2
+  fi
+  exit "$code"
 }
 
 die() { echo "render.sh: $*" >&2; exit 2; }
@@ -37,7 +44,7 @@ while [ $# -gt 0 ]; do
     --ext-schema) [ $# -ge 2 ] || usage; ext_schema="$2"; shift 2 ;;
     --dimension)  [ $# -ge 2 ] || usage; dimension="$2"; shift 2 ;;
     --file)       [ $# -ge 2 ] || usage; file="$2"; shift 2 ;;
-    -h|--help)    usage ;;
+    -h|--help)    usage 0 ;;
     *)            die "unknown argument: $1" ;;
   esac
 done

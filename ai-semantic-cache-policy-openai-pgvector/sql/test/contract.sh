@@ -31,10 +31,7 @@ DB=""
 SCH=""
 EXT=""
 CID=""
-# Checks are fed SQL through pipes, so they run in subshells; keep the failure
-# count and the sub-check state in files rather than shell variables.
-STATE="$(mktemp -d "${TMPDIR:-/tmp}/pgvector-contract.XXXXXX")"
-: >"$STATE/fails"
+STATE=""
 
 for tool in docker psql; do
   if ! command -v "$tool" >/dev/null 2>&1; then
@@ -47,10 +44,18 @@ cleanup() {
   if [ -n "$CID" ]; then
     docker rm -f "$CID" >/dev/null 2>&1 || true
   fi
-  rm -rf "$STATE"
+  if [ -n "$STATE" ]; then
+    rm -rf "$STATE"
+  fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+# Checks are fed SQL through pipes, so they run in subshells; keep the failure
+# count and the sub-check state in files rather than shell variables. Created
+# after the trap so it never leaks.
+STATE="$(mktemp -d "${TMPDIR:-/tmp}/pgvector-contract.XXXXXX")"
+: >"$STATE/fails"
 
 # ---------------------------------------------------------------------------
 # Container
@@ -119,7 +124,7 @@ expect_err() {
   local name="$1" pattern="$2" out
   out="$(su_sql 2>&1)"
   local rc=$?
-  if [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -Eq "$pattern"; then
+  if [ "$rc" -ne 0 ] && [[ "$out" =~ $pattern ]]; then
     pass "$name"
   else
     fail "$name" "expected error /$pattern/, got rc=$rc [$out]"
@@ -134,7 +139,7 @@ sub_expect_err() { # <label> <regex> ; SQL on stdin
   local label="$1" pattern="$2" out
   out="$(su_sql 2>&1)"
   local rc=$?
-  if ! { [ "$rc" -ne 0 ] && printf '%s' "$out" | grep -Eq "$pattern"; }; then
+  if ! { [ "$rc" -ne 0 ] && [[ "$out" =~ $pattern ]]; }; then
     sub_bad "$label: rc=$rc $out"
   fi
 }
@@ -316,11 +321,30 @@ t"
   { as_gw; echo "select * from $(f_match t6_empty_partition m '[1,0]' 1);"; } \
     | expect_err dimension_mismatch_raises_match_empty_partition "embedding has 2 dimensions, table expects 3"
 
+  # 6b. a NULL embedding raises 22000 in both functions (vector_dims(NULL) is
+  # NULL, so without its own guard match would return rows with a NULL score).
+  sub_begin
+  { as_gw
+    echo "select $SCH.semantic_cache_upsert_v1('t6n','m','a',null::$EXT.vector,'{}'::jsonb,60);"
+  } | sub_expect_err upsert "embedding is null"
+  { as_gw
+    f_upsert t6n m a '[1,0,0]' '{"k":"a"}' 3600
+    echo "select * from $SCH.semantic_cache_match_v1('t6n','m',null::$EXT.vector,5);"
+  } | sub_expect_err match "embedding is null"
+  { as_gw
+    echo "\\set VERBOSITY verbose"
+    echo "select * from $SCH.semantic_cache_match_v1('t6n','m',null::$EXT.vector,5);"
+  } | sub_expect_err sqlstate "ERROR:  22000"
+  sub_end null_embedding_raises
+
   # 7. role_cannot_touch_table_directly
   sub_begin
   { as_gw; echo "select * from $T;"; } | sub_expect_err select "permission denied for table semantic_cache_entries"
   { as_gw; echo "insert into $T values ('x','m','s',$(vec '[1,0,0]'),'{}',now(),now());"; } \
     | sub_expect_err insert "permission denied for table semantic_cache_entries"
+  { as_gw; echo "update $T set payload = '{}';"; } \
+    | sub_expect_err update "permission denied for table semantic_cache_entries"
+  { as_gw; echo "delete from $T;"; } | sub_expect_err delete "permission denied for table semantic_cache_entries"
   { as_gw; echo "truncate $T;"; } | sub_expect_err truncate "permission denied for table semantic_cache_entries"
   sub_end role_cannot_touch_table_directly
 
@@ -380,10 +404,12 @@ t"
   fi
 
   # 11. owner_mismatch_is_silent_miss
-  # The functions stay owned by the owner; the table moves to another role. The
-  # function owner keeps full table privileges (as on Supabase, where the
-  # dashboard-created objects and `postgres` differ), so RLS, not a privilege
-  # error, filters every row: a silent miss.
+  # The functions stay owned by the owner; the table moves to another role.
+  # A plain reown usually fails loudly ("permission denied for table"), because
+  # the ownership change moves the table privileges to the new owner. The silent
+  # miss needs the old owner to keep table privileges (as on Supabase, where
+  # `postgres` holds grants on objects another role owns): then RLS with no
+  # policies, not a privilege error, filters every row. That is the case here.
   sub_begin
   { as_gw; f_upsert t11 m a '[1,0,0]' '{"k":"a"}' 3600; } | sub_expect_out seed ""
   { echo "do \$\$ begin
@@ -423,15 +449,20 @@ t"
   # farther from the query than all of it). An exact duplicate of another row,
   # or a far outlier, can end up poorly linked in the HNSW graph, which made
   # this check flaky with [0,1,0] (already stored by earlier checks).
-  { as_gw; f_upsert t12 m live '[1,0.5,0]' '{"k":"live"}' 3600; } | sub_expect_out seed_live ""
+  { as_gw
+    f_upsert t12 m live '[1,0.5,0]' '{"k":"live"}' 3600
+    f_upsert t12 m live2 '[1,0.8,0]' '{"k":"live2"}' 3600
+    f_upsert t12 m live3 '[1,1.2,0]' '{"k":"live3"}' 3600
+  } | sub_expect_out seed_live ""
   FORCE_HNSW="set enable_seqscan = off; set enable_sort = off; set enable_bitmapscan = off;"
   CONTROL_Q="select prompt_sha from $T e
             where e.namespace = 't12' and e.model = 'm' and e.expires_at > now()
             order by e.embedding OPERATOR($EXT.<=>) $(vec '[1,0,0]') limit 1"
-  { echo "$FORCE_HNSW"
-    echo "explain (costs off) $CONTROL_Q;"
-  } | su_sql 2>&1 | grep -q 'Index Scan using semantic_cache_entries_embedding_hnsw' \
-    || sub_bad "forced plan does not use the HNSW index"
+  plan="$(printf '%s\nexplain (costs off) %s;\n' "$FORCE_HNSW" "$CONTROL_Q" | su_sql 2>&1)"
+  case "$plan" in
+    *"Index Scan using semantic_cache_entries_embedding_hnsw"*) ;;
+    *) sub_bad "forced plan does not use the HNSW index: $plan" ;;
+  esac
   # Control: without iterative scan the same filtered index scan finds nothing,
   # so this check would catch the setting going missing.
   { echo "$FORCE_HNSW set hnsw.iterative_scan = off;"
@@ -440,8 +471,51 @@ t"
   { echo "$FORCE_HNSW"
     as_gw
     echo "select prompt_sha from $(f_match t12 m '[1,0,0]' 1);"
-  } | sub_expect_out match_finds_live_row "live"
+  } | sub_expect_out match_finds_nearest_live_row "live"
+  # The three live rows are well separated, so the scan finds all of them and
+  # strict_order returns them nearest first.
+  { echo "$FORCE_HNSW"
+    as_gw
+    echo "select string_agg(prompt_sha, ',' order by n)
+          from $(f_match t12 m '[1,0,0]' 3) with ordinality as r(namespace, model, prompt_sha, score, payload, n);"
+  } | sub_expect_out match_returns_live_rows_nearest_first "live,live2,live3"
   sub_end hnsw_iterative_scan
+
+  # 12b. match_results_strictly_ordered
+  # relaxed_order can return rows out of distance order; strict_order must not.
+  # 3000 seeded random rows (about 10% live) and 100 fixed queries, HNSW forced
+  # and ef_search lowered so each query spans several iterative-scan batches,
+  # which is where relaxed_order inverts. The data is fixed by setseed but the
+  # HNSW graph is not (pgvector draws levels from its own PRNG). With the default
+  # index build (m = 16) inversions under relaxed_order are rare, so the data
+  # check is a best-effort regression guard; any inversion under strict_order is
+  # a bug. The deterministic guard is the proconfig assertion. (HNSW stays
+  # approximate in both modes: the first row is the nearest the scan found,
+  # which is why the exact nearest-row assertion above uses well-separated rows.)
+  sub_begin
+  echo "select array_to_string(proconfig, ';') from pg_proc
+        where oid = '$SCH.semantic_cache_match_v1(text, text, $EXT.vector, int)'::regprocedure;" \
+    | sub_expect_out proconfig_strict_order "search_path=$SCH, $EXT;hnsw.iterative_scan=strict_order"
+  { quiet "select setseed(0.42);"
+    echo "insert into $T (namespace, model, prompt_sha, embedding, payload, written_at, expires_at)
+          select 't13', 'm', 'r' || i,
+                 ('[' || (random() - 0.5) || ',' || (random() - 0.5) || ',' || (random() - 0.5) || ']')::$EXT.vector,
+                 '{}'::jsonb, now(),
+                 case when random() < 0.1 then now() + interval '1 hour' else now() - interval '1 hour' end
+          from generate_series(1, 3000) i;"
+    echo "analyze $T;"
+  } | sub_expect_out seed ""
+  { echo "$FORCE_HNSW set hnsw.ef_search = 10;"
+    as_gw
+    echo "select count(distinct j) filter (where score > prev + 1e-12) || ',' || count(*) from (
+            select q.j, r.score, lag(r.score) over (partition by q.j order by r.n) as prev
+            from generate_series(1, 100) as q(j)
+            cross join lateral $SCH.semantic_cache_match_v1('t13', 'm',
+                ('[' || cos(q.j) || ',' || sin(q.j * 1.7) || ',' || cos(q.j * 2.3) || ']')::$EXT.vector, 10)
+              with ordinality as r(namespace, model, prompt_sha, score, payload, n)
+          ) z;"
+  } | sub_expect_out no_inversions_in_1000_rows "0,1000"
+  sub_end match_results_strictly_ordered
 
   # setup.sql is re-runnable (create or replace / if not exists) and keeps data.
   sub_begin
